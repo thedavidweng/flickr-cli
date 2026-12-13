@@ -2,6 +2,7 @@ package flickr
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -119,6 +120,36 @@ func TestUploadSignatureExcludesPhoto(t *testing.T) {
 	for _, expected := range []string{"oauth_consumer_key", "oauth_signature", "oauth_token"} {
 		if !oauthKeys[expected] {
 			t.Errorf("expected '%s' to be in OAuth parameters", expected)
+		}
+	}
+}
+
+func BenchmarkUploadStreaming(b *testing.B) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><rsp stat="ok"><photoid>12345</photoid></rsp>`))
+	}))
+	defer server.Close()
+
+	client := &Client{
+		APIKey:      "test-key",
+		APISecret:   "test-secret",
+		OAuthToken:  "test-token",
+		OAuthSecret: "test-token-secret",
+		HTTP:        server.Client(),
+		Endpoints:   Endpoints{Upload: server.URL + "/upload"},
+	}
+	tmpFile := b.TempDir() + "/test.jpg"
+	if err := os.WriteFile(tmpFile, []byte(strings.Repeat("x", 64*1024)), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	opts := &UploadOptions{Title: "Test", Tags: []string{"benchmark", "upload"}}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := client.Upload(context.Background(), tmpFile, opts); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

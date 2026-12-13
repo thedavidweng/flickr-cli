@@ -1,7 +1,6 @@
 package flickr
 
 import (
-	"bytes"
 	"context"
 	"encoding/xml"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -44,83 +44,101 @@ type flickrUploadResponse struct {
 	} `xml:"photoid"`
 }
 
+type uploadField struct {
+	key    string
+	value  string
+	signed bool
+}
+
+func uploadFormFields(filePath string, opts *UploadOptions) []uploadField {
+	title := opts.Title
+	if title == "" {
+		title = strings.TrimSuffix(filepath.Base(filePath), filepath.Ext(filePath))
+	}
+
+	fields := make([]uploadField, 0, 9)
+	fields = append(fields, uploadField{key: "title", value: title, signed: true})
+	if opts.Description != "" {
+		fields = append(fields, uploadField{key: "description", value: opts.Description, signed: true})
+	}
+	if len(opts.Tags) > 0 {
+		fields = append(fields, uploadField{key: "tags", value: strings.Join(opts.Tags, " "), signed: true})
+	}
+	fields = append(fields,
+		uploadField{key: "is_public", value: boolToNum(opts.IsPublic), signed: true},
+		uploadField{key: "is_friend", value: boolToNum(opts.IsFriend), signed: true},
+		uploadField{key: "is_family", value: boolToNum(opts.IsFamily), signed: true},
+	)
+	if opts.SafetyLevel > 0 {
+		fields = append(fields, uploadField{key: "safety_level", value: strconv.Itoa(opts.SafetyLevel)})
+	}
+	if opts.ContentType > 0 {
+		fields = append(fields, uploadField{key: "content_type", value: strconv.Itoa(opts.ContentType)})
+	}
+	if opts.Hidden > 0 {
+		fields = append(fields, uploadField{key: "hidden", value: strconv.Itoa(opts.Hidden)})
+	}
+	return fields
+}
+
+func writeUploadForm(writer *multipart.Writer, f io.Reader, filePath string, fields []uploadField) error {
+	part, err := writer.CreateFormFile("photo", filepath.Base(filePath))
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		return err
+	}
+	for _, field := range fields {
+		if err := writer.WriteField(field.key, field.value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Upload uploads a photo to Flickr.
 func (c *Client) Upload(ctx context.Context, filePath string, opts *UploadOptions) (*UploadResult, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("opening file: %w", err)
 	}
-	defer func() { _ = f.Close() }()
-
-	body := new(bytes.Buffer)
-	writer := multipart.NewWriter(body)
-
-	part, err := writer.CreateFormFile("photo", filepath.Base(filePath))
-	if err != nil {
-		return nil, fmt.Errorf("creating form file: %w", err)
+	fields := uploadFormFields(filePath, opts)
+	sigParams := make(map[string][]string, 6)
+	for _, field := range fields {
+		if field.signed {
+			sigParams[field.key] = []string{field.value}
+		}
 	}
-	if _, err := io.Copy(part, f); err != nil {
-		return nil, fmt.Errorf("copying file: %w", err)
-	}
-
-	// Add text fields. Errors from writer.WriteField/Close are ignored —
-	// the underlying writer is a bytes.Buffer, which never fails.
-	title := opts.Title
-	if title == "" {
-		title = strings.TrimSuffix(filepath.Base(filePath), filepath.Ext(filePath))
-	}
-	_ = writer.WriteField("title", title)
-
-	if opts.Description != "" {
-		_ = writer.WriteField("description", opts.Description)
-	}
-
-	if len(opts.Tags) > 0 {
-		_ = writer.WriteField("tags", strings.Join(opts.Tags, " "))
-	}
-
-	_ = writer.WriteField("is_public", boolToNum(opts.IsPublic))
-	_ = writer.WriteField("is_friend", boolToNum(opts.IsFriend))
-	_ = writer.WriteField("is_family", boolToNum(opts.IsFamily))
-
-	if opts.SafetyLevel > 0 {
-		_ = writer.WriteField("safety_level", fmt.Sprintf("%d", opts.SafetyLevel))
-	}
-	if opts.ContentType > 0 {
-		_ = writer.WriteField("content_type", fmt.Sprintf("%d", opts.ContentType))
-	}
-	if opts.Hidden > 0 {
-		_ = writer.WriteField("hidden", fmt.Sprintf("%d", opts.Hidden))
-	}
-
-	_ = writer.Close()
-
-	// Build OAuth signature params (exclude the photo field)
-	sigParams := make(map[string][]string)
-	sigParams["title"] = []string{title}
-	if opts.Description != "" {
-		sigParams["description"] = []string{opts.Description}
-	}
-	if len(opts.Tags) > 0 {
-		sigParams["tags"] = []string{strings.Join(opts.Tags, " ")}
-	}
-	sigParams["is_public"] = []string{boolToNum(opts.IsPublic)}
-	sigParams["is_friend"] = []string{boolToNum(opts.IsFriend)}
-	sigParams["is_family"] = []string{boolToNum(opts.IsFamily)}
 
 	signer := c.Signer()
 	oauthParams, err := signer.Sign("POST", c.Endpoints.Upload, sigParams)
 	if err != nil {
+		_ = f.Close()
 		return nil, fmt.Errorf("signing upload: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", c.Endpoints.Upload, body)
+	pr, pw := io.Pipe()
+	writer := multipart.NewWriter(pw)
+	req, err := http.NewRequestWithContext(ctx, "POST", c.Endpoints.Upload, pr)
 	if err != nil {
+		_ = f.Close()
+		_ = pr.Close()
+		_ = pw.Close()
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	req.Header.Set("Authorization", AuthorizationHeader(oauthParams))
 	req.Header.Set("User-Agent", c.UserAgent)
+
+	go func() {
+		defer func() { _ = f.Close() }()
+		err := writeUploadForm(writer, f, filePath, fields)
+		if closeErr := writer.Close(); err == nil {
+			err = closeErr
+		}
+		_ = pw.CloseWithError(err)
+	}()
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {

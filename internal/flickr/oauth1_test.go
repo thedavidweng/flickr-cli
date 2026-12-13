@@ -193,3 +193,41 @@ func BenchmarkHMACSHA1Signature(b *testing.B) {
 		HMACSHA1Signature(baseString, signingKey)
 	}
 }
+
+func BenchmarkSign(b *testing.B) {
+	signer := OAuthSigner{
+		Creds: OAuthCredentials{
+			ConsumerKey:    "abcdef1234567890",
+			ConsumerSecret: "consumer_secret",
+			Token:          "token",
+			TokenSecret:    "token_secret",
+		},
+		Now:   func() time.Time { return time.Unix(1191242096, 0) },
+		Nonce: func() string { return "kllo9940pd9333jh" },
+	}
+	params := map[string][]string{
+		"method": {"flickr.photos.search"},
+		"text":   {"hello world"},
+		"format": {"json"},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = signer.Sign("POST", "https://api.flickr.com/services/rest", params)
+	}
+}
+
+func BenchmarkAuthorizationHeader(b *testing.B) {
+	params := map[string]string{
+		"oauth_consumer_key":     "abcdef1234567890",
+		"oauth_nonce":            "kllo9940pd9333jh",
+		"oauth_signature":        "fG78XbuIg3Ga75N395fQzXvgRXM=",
+		"oauth_signature_method": "HMAC-SHA1",
+		"oauth_timestamp":        "1191242096",
+		"oauth_token":            "nnch734d00sl2jdk",
+		"oauth_version":          "1.0",
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		AuthorizationHeader(params)
+	}
+}

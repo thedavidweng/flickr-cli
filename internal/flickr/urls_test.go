@@ -797,3 +797,10 @@ func TestAbs(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkResolvePhotoID(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = ResolvePhotoID("https://www.flickr.com/photos/username/12345678901234567/in/album-123/")
+	}
+}

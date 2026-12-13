@@ -1,13 +1,15 @@
 package flickr
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha1"
 	"encoding/base64"
 	"fmt"
 	"maps"
 	"math/rand"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -38,18 +40,32 @@ func NewOAuthSigner(creds OAuthCredentials) OAuthSigner {
 	}
 }
 
+const hexUpper = "0123456789ABCDEF"
+
+var unreservedByte = func() (table [256]bool) {
+	const unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+	for i := 0; i < len(unreserved); i++ {
+		table[unreserved[i]] = true
+	}
+	return table
+}()
+
 // PercentEncode encodes a string per RFC3986.
 // A-Z a-z 0-9 - . _ ~ remain unescaped, space encodes as %20.
 func PercentEncode(s string) string {
-	var buf strings.Builder
+	encodedLen := len(s)
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~' {
-			buf.WriteByte(c)
-		} else {
-			fmt.Fprintf(&buf, "%%%02X", c)
+		if !unreservedByte[s[i]] {
+			encodedLen += 2
 		}
 	}
+	if encodedLen == len(s) {
+		return s
+	}
+
+	var buf strings.Builder
+	buf.Grow(encodedLen)
+	writePercentEncoded(&buf, s)
 	return buf.String()
 }
 
@@ -57,20 +73,31 @@ func PercentEncode(s string) string {
 // Parameters are sorted by encoded key, then by encoded value.
 func NormalizeParams(params map[string][]string) string {
 	type kv struct{ k, v string }
-	var pairs []kv
+	count := 0
+	for _, vs := range params {
+		count += len(vs)
+	}
+	pairs := make([]kv, 0, count)
+	encodedLen := 0
 	for k, vs := range params {
 		ek := PercentEncode(k)
 		for _, v := range vs {
-			pairs = append(pairs, kv{ek, PercentEncode(v)})
+			ev := PercentEncode(v)
+			pairs = append(pairs, kv{ek, ev})
+			encodedLen += len(ek) + len(ev)
 		}
 	}
-	sort.Slice(pairs, func(i, j int) bool {
-		if pairs[i].k != pairs[j].k {
-			return pairs[i].k < pairs[j].k
+	slices.SortFunc(pairs, func(a, b kv) int {
+		if c := cmp.Compare(a.k, b.k); c != 0 {
+			return c
 		}
-		return pairs[i].v < pairs[j].v
+		return cmp.Compare(a.v, b.v)
 	})
+
 	var buf strings.Builder
+	if len(pairs) > 0 {
+		buf.Grow(encodedLen + 2*len(pairs) - 1)
+	}
 	for i, p := range pairs {
 		if i > 0 {
 			buf.WriteByte('&')
@@ -105,7 +132,7 @@ func (s *OAuthSigner) OAuthParams() map[string]string {
 		"oauth_consumer_key":     s.Creds.ConsumerKey,
 		"oauth_nonce":            s.Nonce(),
 		"oauth_signature_method": "HMAC-SHA1",
-		"oauth_timestamp":        fmt.Sprintf("%d", s.Now().Unix()),
+		"oauth_timestamp":        strconv.FormatInt(s.Now().Unix(), 10),
 		"oauth_version":          "1.0",
 	}
 }
@@ -117,22 +144,17 @@ func (s *OAuthSigner) OAuthParams() map[string]string {
 func (s *OAuthSigner) Sign(method, baseURL string, params map[string][]string) (map[string]string, error) {
 	oauthParams := s.OAuthParams()
 
-	// Add token if present
 	if s.Creds.Token != "" {
 		oauthParams["oauth_token"] = s.Creds.Token
 	}
 
-	// Promote oauth_* params from the input into both the signature base
-	// string and the returned OAuth params (they belong in the Authorization
-	// header, not the request body).
 	for k, vs := range params {
 		if len(vs) > 0 && len(k) > 6 && k[:6] == "oauth_" {
 			oauthParams[k] = vs[0]
 		}
 	}
 
-	// Merge OAuth params into signature params
-	sigParams := make(map[string][]string)
+	sigParams := make(map[string][]string, len(params)+len(oauthParams))
 	maps.Copy(sigParams, params)
 	for k, v := range oauthParams {
 		if k == "oauth_signature" {
@@ -148,17 +170,53 @@ func (s *OAuthSigner) Sign(method, baseURL string, params map[string][]string) (
 	return oauthParams, nil
 }
 
+func percentEncodedLen(s string) int {
+	n := len(s)
+	for i := 0; i < len(s); i++ {
+		if !unreservedByte[s[i]] {
+			n += 2
+		}
+	}
+	return n
+}
+
+func writePercentEncoded(buf *strings.Builder, s string) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if unreservedByte[c] {
+			buf.WriteByte(c)
+		} else {
+			buf.WriteByte('%')
+			buf.WriteByte(hexUpper[c>>4])
+			buf.WriteByte(hexUpper[c&0x0f])
+		}
+	}
+}
+
 // AuthorizationHeader formats OAuth parameters as an Authorization header value.
 func AuthorizationHeader(oauthParams map[string]string) string {
 	keys := make([]string, 0, len(oauthParams))
-	for k := range oauthParams {
+	headerLen := len("OAuth ")
+	for k, v := range oauthParams {
 		keys = append(keys, k)
+		headerLen += percentEncodedLen(k) + percentEncodedLen(v) + 3
 	}
-	sort.Strings(keys)
+	if len(keys) > 0 {
+		headerLen += 2 * (len(keys) - 1)
+	}
+	slices.Sort(keys)
 
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, PercentEncode(k)+"=\""+PercentEncode(oauthParams[k])+"\"")
+	var buf strings.Builder
+	buf.Grow(headerLen)
+	buf.WriteString("OAuth ")
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteString(", ")
+		}
+		writePercentEncoded(&buf, k)
+		buf.WriteString("=\"")
+		writePercentEncoded(&buf, oauthParams[k])
+		buf.WriteByte('"')
 	}
-	return "OAuth " + strings.Join(parts, ", ")
+	return buf.String()
 }
