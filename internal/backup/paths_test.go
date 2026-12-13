@@ -31,3 +31,15 @@ func TestSafeName(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkSafeName(b *testing.B) {
+	for b.Loop() {
+		_ = SafeName("My Vacation Photos/2026: Castle & Gardens", "unnamed")
+	}
+}
+
+func BenchmarkIDDirsPath(b *testing.B) {
+	for b.Loop() {
+		_ = IDDirsPath("/backup", "12345678901234567", "jpg")
+	}
+}

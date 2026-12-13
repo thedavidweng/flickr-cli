@@ -147,18 +147,7 @@ func getAlbumPhotos(ctx context.Context, client flickr.FlickrAPI, albumID, album
 		}
 
 		for i := range result.Photoset.Photo {
-			p := &result.Photoset.Photo[i]
-			items = append(items, BackupItem{
-				PhotoID:        p.ID,
-				Title:          p.Title,
-				AlbumID:        albumID,
-				AlbumName:      albumName,
-				Media:          p.Media,
-				OriginalFormat: p.OriginalFormat,
-				URLO:           p.URLO,
-				URLK:           p.URLK,
-				Secret:         p.Secret,
-			})
+			items = append(items, photoToBackupItem(&result.Photoset.Photo[i], albumID, albumName))
 		}
 
 		if result.Photoset.Pages == 0 || page >= result.Photoset.Pages {
@@ -167,6 +156,20 @@ func getAlbumPhotos(ctx context.Context, client flickr.FlickrAPI, albumID, album
 		page++
 	}
 	return items, nil
+}
+
+func photoToBackupItem(p *flickr.PhotoListItem, albumID, albumName string) BackupItem {
+	return BackupItem{
+		PhotoID:        p.ID,
+		Title:          p.Title,
+		AlbumID:        albumID,
+		AlbumName:      albumName,
+		Media:          p.Media,
+		OriginalFormat: p.OriginalFormat,
+		URLO:           p.URLO,
+		URLK:           p.URLK,
+		Secret:         p.Secret,
+	}
 }
 
 func buildUserPlan(ctx context.Context, client flickr.FlickrAPI, opts *BackupPlanOptions, plan *BackupPlan) (*BackupPlan, error) {
@@ -191,16 +194,7 @@ func buildUserPlan(ctx context.Context, client flickr.FlickrAPI, opts *BackupPla
 		}
 
 		for i := range result.Photos.Photo {
-			p := &result.Photos.Photo[i]
-			plan.Items = append(plan.Items, BackupItem{
-				PhotoID:        p.ID,
-				Title:          p.Title,
-				Media:          p.Media,
-				OriginalFormat: p.OriginalFormat,
-				URLO:           p.URLO,
-				URLK:           p.URLK,
-				Secret:         p.Secret,
-			})
+			plan.Items = append(plan.Items, photoToBackupItem(&result.Photos.Photo[i], "", ""))
 		}
 
 		if result.Photos.Pages == 0 || page >= result.Photos.Pages {
