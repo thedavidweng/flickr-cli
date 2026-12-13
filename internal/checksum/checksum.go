@@ -18,6 +18,10 @@ func FileHash(path, algorithm string) (string, error) {
 	}
 	defer func() { _ = f.Close() }()
 
+	return StreamHash(f, algorithm)
+}
+
+func StreamHash(r io.Reader, algorithm string) (string, error) {
 	if err := ValidateAlgorithm(algorithm); err != nil {
 		return "", err
 	}
@@ -30,8 +34,8 @@ func FileHash(path, algorithm string) (string, error) {
 		h = sha1.New()
 	}
 
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("hashing file: %w", err)
+	if _, err := io.Copy(h, r); err != nil {
+		return "", fmt.Errorf("hashing stream: %w", err)
 	}
 
 	return hex.EncodeToString(h.Sum(nil)), nil

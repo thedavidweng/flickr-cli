@@ -2,7 +2,6 @@ package backup
 
 import (
 	"context"
-	"crypto/md5"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -190,10 +189,7 @@ func (d *Downloader) downloadItem(ctx context.Context, item *DownloadItem, opts 
 		return downloadFailed, fmt.Errorf("creating file: %w", err)
 	}
 
-	h := md5.New()
-	writer := io.MultiWriter(f, h)
-
-	if _, err := io.Copy(writer, resp.Body); err != nil {
+	if _, err := io.Copy(f, resp.Body); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
 		return downloadFailed, fmt.Errorf("writing file: %w", err)

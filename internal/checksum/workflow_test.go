@@ -24,10 +24,7 @@ func TestDownloadAndHash(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tmpDir := t.TempDir()
-	tmpFile := tmpDir + "/test-download"
-
-	hash, err := downloadAndHash(server.Client(), server.URL+"/photo.jpg", tmpFile, "md5")
+	hash, err := downloadAndHash(context.Background(), server.Client(), server.URL+"/photo.jpg", "md5")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -42,10 +39,7 @@ func TestDownloadAndHashHTTPError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tmpDir := t.TempDir()
-	tmpFile := tmpDir + "/test-err"
-
-	_, err := downloadAndHash(server.Client(), server.URL+"/photo.jpg", tmpFile, "md5")
+	_, err := downloadAndHash(context.Background(), server.Client(), server.URL+"/photo.jpg", "md5")
 	if err == nil {
 		t.Fatal("expected error for HTTP 500")
 	}
@@ -59,10 +53,7 @@ func TestDownloadAndHashSHA1(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tmpDir := t.TempDir()
-	tmpFile := tmpDir + "/test-sha1"
-
-	hash, err := downloadAndHash(server.Client(), server.URL+"/photo.jpg", tmpFile, "sha1")
+	hash, err := downloadAndHash(context.Background(), server.Client(), server.URL+"/photo.jpg", "sha1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -151,7 +142,7 @@ func TestVerifyPhotoMatching(t *testing.T) {
 		{Label: "Original", Source: photoServer.URL + "/p1.jpg", Width: 4000, Height: 3000},
 	}
 
-	result := verifyPhoto(context.Background(), fake.Client(), photoServer.Client(), "p1", t.TempDir())
+	result := verifyPhoto(context.Background(), fake.Client(), photoServer.Client(), "p1")
 	if result.Status != VerifyValid {
 		t.Errorf("expected VerifyValid, got %v (error: %s)", result.Status, result.Error)
 	}
@@ -182,7 +173,7 @@ func TestVerifyPhotoMismatch(t *testing.T) {
 		{Label: "Original", Source: photoServer.URL + "/p1.jpg", Width: 4000, Height: 3000},
 	}
 
-	result := verifyPhoto(context.Background(), fake.Client(), photoServer.Client(), "p1", t.TempDir())
+	result := verifyPhoto(context.Background(), fake.Client(), photoServer.Client(), "p1")
 	if result.Status != VerifyMismatch {
 		t.Errorf("expected VerifyMismatch, got %v", result.Status)
 	}
@@ -203,11 +194,26 @@ func TestVerifyPhotoMissingChecksum(t *testing.T) {
 		Tags:  "nature",
 	}
 
-	result := verifyPhoto(context.Background(), fake.Client(), http.DefaultClient, "p1", t.TempDir())
+	result := verifyPhoto(context.Background(), fake.Client(), http.DefaultClient, "p1")
 	if result.Status != VerifyMissing {
 		t.Errorf("expected VerifyMissing, got %v", result.Status)
 	}
 }
 
-// Ensure bytes import is used (for potential future assertions).
-var _ = bytes.Equal
+func BenchmarkDownloadAndHash(b *testing.B) {
+	fixture := bytes.Repeat([]byte("benchmark-data"), 8192)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(fixture)
+	}))
+	defer server.Close()
+
+	ctx := context.Background()
+	client := server.Client()
+	url := server.URL + "/photo.jpg"
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := downloadAndHash(ctx, client, url, "md5"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

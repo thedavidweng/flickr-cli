@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -151,5 +152,31 @@ func TestScanCustomExtensions(t *testing.T) {
 	}
 	if len(invalid) != 1 {
 		t.Errorf("expected 1 invalid file, got %d", len(invalid))
+	}
+}
+
+func BenchmarkScan(b *testing.B) {
+	dir := b.TempDir()
+	for i := range 200 {
+		subdir := filepath.Join(dir, fmt.Sprintf("dir%d", i/50))
+		if err := os.MkdirAll(subdir, 0o755); err != nil {
+			b.Fatal(err)
+		}
+		ext := ".jpg"
+		if i%2 == 1 {
+			ext = ".txt"
+		}
+		name := filepath.Join(subdir, fmt.Sprintf("photo%03d%s", i, ext))
+		if err := os.WriteFile(name, []byte("test"), 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	paths := []string{dir}
+	opts := ScanOptions{Recursive: true}
+	b.ResetTimer()
+	for b.Loop() {
+		if _, _, err := Scan(paths, opts); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

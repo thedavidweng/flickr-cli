@@ -1,6 +1,11 @@
 package upload
 
-import "github.com/thedavidweng/flickr-cli/internal/checksum"
+import (
+	"slices"
+	"sync"
+
+	"github.com/thedavidweng/flickr-cli/internal/checksum"
+)
 
 // PlanOptions configures the upload planner.
 type PlanOptions struct {
@@ -62,11 +67,33 @@ func BuildPlan(files []LocalFile, opts *PlanOptions) (*Plan, error) {
 		Planned: []PlannedUpload{},
 	}
 
-	for _, f := range files {
+	hashValues := make([]string, len(files))
+	hashErrs := make([]error, len(files))
+	if opts.Dedupe == "checksum" && len(files) > 0 {
+		workers := min(len(files), 8)
+		jobs := make(chan int, len(files))
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for i := range jobs {
+					hash, err := checksum.FileHash(files[i].Path, opts.Hash)
+					hashValues[i] = hash
+					hashErrs[i] = err
+				}
+			})
+		}
+		for i := range files {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	}
+
+	for i, f := range files {
 		pu := PlannedUpload{
 			LocalPath:   f.Path,
 			SizeBytes:   f.Size,
-			Tags:        opts.Tags,
+			Tags:        slices.Clone(opts.Tags),
 			Albums:      opts.Albums,
 			AlbumIDs:    opts.AlbumIDs,
 			Privacy:     opts.Privacy,
@@ -77,21 +104,19 @@ func BuildPlan(files []LocalFile, opts *PlanOptions) (*Plan, error) {
 			Desc:        opts.Description,
 		}
 
-		// Compute hash if dedupe is checksum
 		if opts.Dedupe == "checksum" {
-			hashVal, err := checksum.FileHash(f.Path, opts.Hash)
-			if err != nil {
+			if hashErrs[i] != nil {
 				plan.Skipped = append(plan.Skipped, SkippedUpload{
 					Path:   f.Path,
-					Reason: "hash failed: " + err.Error(),
+					Reason: "hash failed: " + hashErrs[i].Error(),
 				})
 				continue
 			}
 			pu.Hash = &HashInfo{
 				Algorithm: opts.Hash,
-				Value:     hashVal,
+				Value:     hashValues[i],
 			}
-			pu.Tags = append(pu.Tags, checksum.FormatMachineTag(opts.Hash, hashVal))
+			pu.Tags = append(pu.Tags, checksum.FormatMachineTag(opts.Hash, hashValues[i]))
 		}
 
 		plan.Planned = append(plan.Planned, pu)

@@ -3,10 +3,7 @@ package checksum
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 
 	"github.com/thedavidweng/flickr-cli/internal/flickr"
 )
@@ -53,11 +50,6 @@ type AddResult struct {
 func (t *Tagger) Add(ctx context.Context, opts *AddOptions) (*AddResult, error) {
 	if err := ValidateAlgorithm(opts.HashAlgo); err != nil {
 		return nil, err
-	}
-
-	tmpDir := opts.TmpDir
-	if tmpDir == "" {
-		tmpDir = os.TempDir()
 	}
 
 	listParams := map[string]string{
@@ -118,9 +110,7 @@ func (t *Tagger) Add(ctx context.Context, opts *AddOptions) (*AddResult, error) 
 			continue
 		}
 
-		tmpFile := filepath.Join(tmpDir, fmt.Sprintf("flickr-checksum-%s", photo.ID))
-		hash, dlErr := downloadAndHash(t.HTTP, sourceURL, tmpFile, opts.HashAlgo)
-		_ = os.Remove(tmpFile)
+		hash, dlErr := downloadAndHash(ctx, t.HTTP, sourceURL, opts.HashAlgo)
 
 		if dlErr != nil {
 			result.Failed++
@@ -183,11 +173,6 @@ type VerifyReport struct {
 
 // Verify runs the full checksum-verify workflow over photos with checksum tags.
 func (v *Verifier) Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
-	tmpDir := opts.TmpDir
-	if tmpDir == "" {
-		tmpDir = os.TempDir()
-	}
-
 	searchParams := map[string]string{
 		"user_id":      "me",
 		"machine_tags": "checksum:*",
@@ -213,7 +198,7 @@ func (v *Verifier) Verify(ctx context.Context, opts VerifyOptions) (*VerifyRepor
 	}
 
 	for _, photo := range searchResult.Photos.Photo {
-		pr := verifyPhoto(ctx, v.API, v.HTTP, photo.ID, tmpDir)
+		pr := verifyPhoto(ctx, v.API, v.HTTP, photo.ID)
 		report.Results = append(report.Results, pr)
 		switch pr.Status {
 		case VerifyValid:
@@ -286,9 +271,12 @@ func originalSourceURL(ctx context.Context, api flickr.FlickrAPI, photoID string
 	return "", fmt.Errorf("no download URL available")
 }
 
-// downloadAndHash downloads a file from url to tmpPath and computes its hash.
-func downloadAndHash(httpClient *http.Client, url, tmpPath, algorithm string) (string, error) {
-	resp, err := httpClient.Get(url)
+func downloadAndHash(ctx context.Context, httpClient *http.Client, url, algorithm string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return "", fmt.Errorf("creating download request: %w", err)
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("downloading: %w", err)
 	}
@@ -298,22 +286,11 @@ func downloadAndHash(httpClient *http.Client, url, tmpPath, algorithm string) (s
 		return "", fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
 	}
 
-	f, err := os.Create(tmpPath)
-	if err != nil {
-		return "", fmt.Errorf("creating temp file: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		return "", fmt.Errorf("writing file: %w", err)
-	}
-	_ = f.Close()
-
-	return FileHash(tmpPath, algorithm)
+	return StreamHash(resp.Body, algorithm)
 }
 
 // verifyPhoto downloads a photo and verifies its checksum against the stored tag.
-func verifyPhoto(ctx context.Context, api flickr.FlickrAPI, httpClient *http.Client, photoID, tmpDir string) PhotoVerifyResult {
+func verifyPhoto(ctx context.Context, api flickr.FlickrAPI, httpClient *http.Client, photoID string) PhotoVerifyResult {
 	tags, err := getPhotoTags(ctx, api, photoID)
 	if err != nil {
 		return PhotoVerifyResult{
@@ -350,9 +327,7 @@ func verifyPhoto(ctx context.Context, api flickr.FlickrAPI, httpClient *http.Cli
 		}
 	}
 
-	tmpFile := filepath.Join(tmpDir, fmt.Sprintf("flickr-verify-%s", photoID))
-	actualHash, dlErr := downloadAndHash(httpClient, sourceURL, tmpFile, algorithm)
-	_ = os.Remove(tmpFile)
+	actualHash, dlErr := downloadAndHash(ctx, httpClient, sourceURL, algorithm)
 
 	if dlErr != nil {
 		return PhotoVerifyResult{
