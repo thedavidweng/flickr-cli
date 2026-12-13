@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.8](https://github.com/thedavidweng/flickr-cli/compare/v0.3.7...v0.3.8) (2026-12-13)
+
+
+### Performance
+
+* **cache:** batch transactional sync upserts and single-query Stats ([#72](https://github.com/thedavidweng/flickr-cli/issues/72)) ([5a4e9d6](https://github.com/thedavidweng/flickr-cli/commit/5a4e9d60c10cf3af8e3d86abd0c1d0c459b6e778))
+* stream checksums and speed up scanning ([#75](https://github.com/thedavidweng/flickr-cli/issues/75)) ([94fd7e0](https://github.com/thedavidweng/flickr-cli/commit/94fd7e0c0f7189a3beb60e977a40e51b32e731ee))
+
+
+### Refactoring
+
+* **cli:** deduplicate authenticated command setup ([#73](https://github.com/thedavidweng/flickr-cli/issues/73)) ([5cc46c1](https://github.com/thedavidweng/flickr-cli/commit/5cc46c1cbae1ea0be8e617103e097a49c6129d2f))
+
 ## [0.3.7](https://github.com/thedavidweng/flickr-cli/compare/v0.3.6...v0.3.7) (2026-12-04)
 
 
