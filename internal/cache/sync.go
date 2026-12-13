@@ -45,24 +45,36 @@ func Sync(ctx context.Context, db *DB, client flickr.FlickrAPI, opts SyncOptions
 }
 
 func syncAlbums(ctx context.Context, db *DB, client flickr.FlickrAPI) (int, error) {
-	params := map[string]string{
-		"user_id":  "me",
-		"per_page": "500",
-	}
-
-	var result flickr.PhotosetListResponse
-
-	if err := client.Call(ctx, "flickr.photosets.getList", params, &result); err != nil {
-		return 0, err
-	}
-
 	count := 0
-	for _, ps := range result.Photosets.Photoset {
-		payload, _ := json.Marshal(ps)
-		if err := db.UpsertAlbum(ps.ID, ps.Title.Content, string(payload)); err != nil {
+	page := 1
+
+	for {
+		params := map[string]string{
+			"user_id":  "me",
+			"per_page": "500",
+			"page":     fmt.Sprintf("%d", page),
+		}
+
+		var result flickr.PhotosetListResponse
+
+		if err := client.Call(ctx, "flickr.photosets.getList", params, &result); err != nil {
 			return count, err
 		}
-		count++
+
+		batch := make([]AlbumUpsert, 0, len(result.Photosets.Photoset))
+		for _, ps := range result.Photosets.Photoset {
+			payload, _ := json.Marshal(ps)
+			batch = append(batch, AlbumUpsert{ID: ps.ID, Title: ps.Title.Content, PayloadJSON: string(payload)})
+		}
+		if err := db.UpsertAlbums(ctx, batch); err != nil {
+			return count, err
+		}
+		count += len(batch)
+
+		if result.Photosets.Pages == 0 || page >= result.Photosets.Pages {
+			break
+		}
+		page++
 	}
 
 	return count, nil
@@ -91,16 +103,23 @@ func syncPhotos(ctx context.Context, db *DB, client flickr.FlickrAPI, limit int)
 			return count, err
 		}
 
+		batch := make([]PhotoUpsert, 0, len(result.Photos.Photo))
+		truncated := false
 		for i := range result.Photos.Photo {
 			p := &result.Photos.Photo[i]
 			payload, _ := json.Marshal(p)
-			if err := db.UpsertPhoto(p.ID, string(payload)); err != nil {
-				return count, err
+			batch = append(batch, PhotoUpsert{ID: p.ID, PayloadJSON: string(payload)})
+			if limit > 0 && count+len(batch) >= limit {
+				truncated = true
+				break
 			}
-			count++
-			if limit > 0 && count >= limit {
-				return count, nil
-			}
+		}
+		if err := db.UpsertPhotos(ctx, batch); err != nil {
+			return count, err
+		}
+		count += len(batch)
+		if truncated {
+			return count, nil
 		}
 
 		if result.Photos.Pages == 0 || page >= result.Photos.Pages {
