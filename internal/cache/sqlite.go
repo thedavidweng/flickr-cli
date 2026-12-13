@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -38,7 +39,6 @@ func Open(path, profile string) (*DB, error) {
 	return &DB{conn: conn, profile: profile}, nil
 }
 
-// Close closes the database connection.
 func (db *DB) Close() error {
 	return db.conn.Close()
 }
@@ -46,53 +46,19 @@ func (db *DB) Close() error {
 // Stats returns cache statistics.
 func (db *DB) Stats() (*CacheStats, error) {
 	stats := &CacheStats{}
-
-	var err error
-	stats.Counts.Albums, err = db.countAlbums()
+	err := db.conn.QueryRow(
+		`SELECT (SELECT COUNT(*) FROM albums WHERE profile=?),
+			(SELECT COUNT(*) FROM photos WHERE profile=?),
+			(SELECT COUNT(*) FROM checksums WHERE profile=?),
+			(SELECT COUNT(*) FROM jobs WHERE profile=?)`,
+		db.profile, db.profile, db.profile, db.profile,
+	).Scan(&stats.Counts.Albums, &stats.Counts.Photos, &stats.Counts.Checksums, &stats.Counts.Jobs)
 	if err != nil {
 		return nil, err
 	}
-	stats.Counts.Photos, err = db.countPhotos()
-	if err != nil {
-		return nil, err
-	}
-	stats.Counts.Checksums, err = db.countChecksums()
-	if err != nil {
-		return nil, err
-	}
-	stats.Counts.Jobs, err = db.countJobs()
-	if err != nil {
-		return nil, err
-	}
-
 	return stats, nil
 }
 
-func (db *DB) countAlbums() (int, error) {
-	var count int
-	err := db.conn.QueryRow("SELECT COUNT(*) FROM albums WHERE profile=?", db.profile).Scan(&count)
-	return count, err
-}
-
-func (db *DB) countPhotos() (int, error) {
-	var count int
-	err := db.conn.QueryRow("SELECT COUNT(*) FROM photos WHERE profile=?", db.profile).Scan(&count)
-	return count, err
-}
-
-func (db *DB) countChecksums() (int, error) {
-	var count int
-	err := db.conn.QueryRow("SELECT COUNT(*) FROM checksums WHERE profile=?", db.profile).Scan(&count)
-	return count, err
-}
-
-func (db *DB) countJobs() (int, error) {
-	var count int
-	err := db.conn.QueryRow("SELECT COUNT(*) FROM jobs WHERE profile=?", db.profile).Scan(&count)
-	return count, err
-}
-
-// UpsertAlbum inserts or updates an album in the cache.
 func (db *DB) UpsertAlbum(id, title, payloadJSON string) error {
 	_, err := db.conn.Exec(
 		"INSERT OR REPLACE INTO albums (profile, id, title, payload_json, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -101,7 +67,6 @@ func (db *DB) UpsertAlbum(id, title, payloadJSON string) error {
 	return err
 }
 
-// UpsertPhoto inserts or updates a photo in the cache.
 func (db *DB) UpsertPhoto(id, payloadJSON string) error {
 	_, err := db.conn.Exec(
 		"INSERT OR REPLACE INTO photos (profile, id, payload_json, updated_at) VALUES (?, ?, ?, ?)",
@@ -110,7 +75,73 @@ func (db *DB) UpsertPhoto(id, payloadJSON string) error {
 	return err
 }
 
-// UpsertChecksum inserts or updates a checksum.
+// AlbumUpsert is one row of a batch album upsert.
+type AlbumUpsert struct {
+	ID          string
+	Title       string
+	PayloadJSON string
+}
+
+// PhotoUpsert is one row of a batch photo upsert.
+type PhotoUpsert struct {
+	ID          string
+	PayloadJSON string
+}
+
+// UpsertAlbums inserts or updates albums in a single transaction.
+func (db *DB) UpsertAlbums(ctx context.Context, items []AlbumUpsert) error {
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx,
+		"INSERT OR REPLACE INTO albums (profile, id, title, payload_json, updated_at) VALUES (?, ?, ?, ?, ?)")
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, item := range items {
+		if _, err := stmt.ExecContext(ctx, db.profile, item.ID, item.Title, item.PayloadJSON, now); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// UpsertPhotos inserts or updates photos in a single transaction.
+func (db *DB) UpsertPhotos(ctx context.Context, items []PhotoUpsert) error {
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := db.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx,
+		"INSERT OR REPLACE INTO photos (profile, id, payload_json, updated_at) VALUES (?, ?, ?, ?)")
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, item := range items {
+		if _, err := stmt.ExecContext(ctx, db.profile, item.ID, item.PayloadJSON, now); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (db *DB) UpsertChecksum(photoID, algorithm, value string) error {
 	_, err := db.conn.Exec(
 		"INSERT OR REPLACE INTO checksums (profile, photo_id, algorithm, value, updated_at) VALUES (?, ?, ?, ?, ?)",

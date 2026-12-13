@@ -1,10 +1,17 @@
 package cache
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/thedavidweng/flickr-cli/internal/flickr"
 )
 
 func TestOpenAndClose(t *testing.T) {
@@ -148,5 +155,61 @@ func TestDBClose(t *testing.T) {
 	db, _ := Open(path, "default")
 	if err := db.Close(); err != nil {
 		t.Fatalf("unexpected error closing: %v", err)
+	}
+}
+
+func BenchmarkStats(b *testing.B) {
+	dir := b.TempDir()
+	path := filepath.Join(dir, "bench.sqlite")
+
+	db, _ := Open(path, "default")
+	defer func() { _ = db.Close() }()
+
+	items := make([]PhotoUpsert, 500)
+	for i := range items {
+		items[i] = PhotoUpsert{ID: fmt.Sprintf("photo-%d", i), PayloadJSON: `{"id":"x"}`}
+	}
+	if err := db.UpsertPhotos(context.Background(), items); err != nil {
+		b.Fatalf("seed: %v", err)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := db.Stats(); err != nil {
+			b.Fatalf("stats: %v", err)
+		}
+	}
+}
+
+func BenchmarkSyncPhotos(b *testing.B) {
+	photos := make([]string, 500)
+	for i := range photos {
+		photos[i] = fmt.Sprintf(`{"id":"photo-%d","title":"t%d"}`, i, i)
+	}
+	body := `{"stat":"ok","photos":{"photo":[` + strings.Join(photos, ",") + `],"page":1,"pages":1,"per_page":500,"total":500}}`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	dir := b.TempDir()
+	path := filepath.Join(dir, "bench.sqlite")
+
+	db, _ := Open(path, "default")
+	defer func() { _ = db.Close() }()
+
+	client := &flickr.Client{
+		APIKey:    "test-key",
+		HTTP:      server.Client(),
+		Endpoints: flickr.Endpoints{REST: server.URL + "/"},
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := Sync(context.Background(), db, client, SyncOptions{Photos: true}); err != nil {
+			b.Fatalf("sync: %v", err)
+		}
 	}
 }
