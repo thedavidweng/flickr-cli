@@ -19,49 +19,32 @@ var cacheCmd = &cobra.Command{
 var cacheSyncCmd = &cobra.Command{
 	Use:   "sync",
 	Short: "Sync albums and photos to local cache",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "cache.sync",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
+	RunE: withAuth("cache.sync", func(ctx *CmdContext) error {
+		albums, _ := ctx.Cmd.Flags().GetBool("albums")
+		photos, _ := ctx.Cmd.Flags().GetBool("photos")
 
-		client, _, err := getClient(app)
+		dbPath := config.DefaultCachePath(ctx.App.Profile)
+		db, err := cache.Open(dbPath, ctx.App.Profile)
 		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		albums, _ := cmd.Flags().GetBool("albums")
-		photos, _ := cmd.Flags().GetBool("photos")
-
-		dbPath := config.DefaultCachePath(app.Profile)
-		db, err := cache.Open(dbPath, app.Profile)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrCache, "opening cache: %v", err))
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrCache, "opening cache: %v", err))
 		}
 		defer func() { _ = db.Close() }()
 
-		result, err := cache.Sync(cmd.Context(), db, client, cache.SyncOptions{
+		result, err := cache.Sync(ctx.Cmd.Context(), db, ctx.Client, cache.SyncOptions{
 			Albums: albums,
 			Photos: photos,
 		})
 		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrCache, "syncing cache: %v", err))
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrCache, "syncing cache: %v", err))
 		}
 
-		if app.JSON {
-			return r.Success(meta, result, nil)
+		if ctx.App.JSON {
+			return ctx.R.Success(ctx.Meta, result, nil)
 		}
 
-		r.Human("Synced %d albums and %d photos\n", result.AlbumsSynced, result.PhotosSynced)
+		ctx.R.Human("Synced %d albums and %d photos\n", result.AlbumsSynced, result.PhotosSynced)
 		return nil
-	},
+	}),
 }
 
 var cacheStatsCmd = &cobra.Command{

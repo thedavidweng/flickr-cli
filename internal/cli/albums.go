@@ -18,27 +18,10 @@ var albumsCmd = &cobra.Command{
 var albumsListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List albums",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "albums.list",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		page, _ := cmd.Flags().GetInt("page")
-		perPage, _ := cmd.Flags().GetInt("per-page")
-		sortBy, _ := cmd.Flags().GetString("sort")
+	RunE: withAuth("albums.list", func(ctx *CmdContext) error {
+		page, _ := ctx.Cmd.Flags().GetInt("page")
+		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
+		sortBy, _ := ctx.Cmd.Flags().GetString("sort")
 
 		params := map[string]string{
 			"user_id":  "me",
@@ -68,8 +51,8 @@ var albumsListCmd = &cobra.Command{
 			} `json:"photosets"`
 		}
 
-		if err := client.Call(cmd.Context(), "flickr.photosets.getList", params, &result); err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.getList", params, &result); err != nil {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
 		albums := make([]model.Album, len(result.Photosets.Photoset))
@@ -85,7 +68,6 @@ var albumsListCmd = &cobra.Command{
 			}
 		}
 
-		// Sort locally
 		switch sortBy {
 		case "title":
 			sort.Slice(albums, func(i, j int) bool { return albums[i].Title < albums[j].Title })
@@ -97,8 +79,8 @@ var albumsListCmd = &cobra.Command{
 			sort.Slice(albums, func(i, j int) bool { return albums[i].PhotoCount > albums[j].PhotoCount })
 		}
 
-		if app.JSON {
-			return r.Success(meta, map[string]any{
+		if ctx.App.JSON {
+			return ctx.R.Success(ctx.Meta, map[string]any{
 				"items": albums,
 				"pagination": map[string]any{
 					"page":     result.Photosets.Page,
@@ -109,38 +91,21 @@ var albumsListCmd = &cobra.Command{
 			}, nil)
 		}
 
-		tw := output.NewTableWriter(r.Out)
+		tw := output.NewTableWriter(ctx.R.Out)
 		tw.Header("ID", "Title", "Photos")
 		for _, a := range albums {
 			tw.Row(a.ID, a.Title, fmt.Sprintf("%d", a.PhotoCount))
 		}
 		return tw.Flush()
-	},
+	}),
 }
 
 var albumsShowCmd = &cobra.Command{
 	Use:   "show [album-id]",
 	Short: "Show album metadata",
 	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "albums.show",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		albumID := args[0]
+	RunE: withAuth("albums.show", func(ctx *CmdContext) error {
+		albumID := ctx.Args[0]
 		params := map[string]string{
 			"photoset_id": albumID,
 		}
@@ -161,8 +126,8 @@ var albumsShowCmd = &cobra.Command{
 			} `json:"photoset"`
 		}
 
-		if err := client.Call(cmd.Context(), "flickr.photosets.getInfo", params, &result); err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.getInfo", params, &result); err != nil {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
 		album := model.Album{
@@ -175,45 +140,28 @@ var albumsShowCmd = &cobra.Command{
 			UpdatedAt:      result.Photoset.DateUpdate,
 		}
 
-		if app.JSON {
-			return r.Success(meta, album, nil)
+		if ctx.App.JSON {
+			return ctx.R.Success(ctx.Meta, album, nil)
 		}
 
-		r.Human("ID:          %s\n", album.ID)
-		r.Human("Title:       %s\n", album.Title)
-		r.Human("Description: %s\n", album.Description)
-		r.Human("Photos:      %d\n", album.PhotoCount)
-		r.Human("Created:     %s\n", album.CreatedAt)
-		r.Human("Updated:     %s\n", album.UpdatedAt)
+		ctx.R.Human("ID:          %s\n", album.ID)
+		ctx.R.Human("Title:       %s\n", album.Title)
+		ctx.R.Human("Description: %s\n", album.Description)
+		ctx.R.Human("Photos:      %d\n", album.PhotoCount)
+		ctx.R.Human("Created:     %s\n", album.CreatedAt)
+		ctx.R.Human("Updated:     %s\n", album.UpdatedAt)
 		return nil
-	},
+	}),
 }
 
 var albumsPhotosCmd = &cobra.Command{
 	Use:   "photos [album-id]",
 	Short: "List photos in an album",
 	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "albums.photos",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		albumID := args[0]
-		page, _ := cmd.Flags().GetInt("page")
-		perPage, _ := cmd.Flags().GetInt("per-page")
+	RunE: withAuth("albums.photos", func(ctx *CmdContext) error {
+		albumID := ctx.Args[0]
+		page, _ := ctx.Cmd.Flags().GetInt("page")
+		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
 
 		params := map[string]string{
 			"photoset_id": albumID,
@@ -234,8 +182,8 @@ var albumsPhotosCmd = &cobra.Command{
 			} `json:"photoset"`
 		}
 
-		if err := client.Call(cmd.Context(), "flickr.photosets.getPhotos", params, &result); err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.getPhotos", params, &result); err != nil {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
 		photos := make([]model.PhotoSummary, len(result.Photoset.Photo))
@@ -246,8 +194,8 @@ var albumsPhotosCmd = &cobra.Command{
 			}
 		}
 
-		if app.JSON {
-			return r.Success(meta, map[string]any{
+		if ctx.App.JSON {
+			return ctx.R.Success(ctx.Meta, map[string]any{
 				"items": photos,
 				"pagination": map[string]any{
 					"page":     result.Photoset.Page,
@@ -258,192 +206,12 @@ var albumsPhotosCmd = &cobra.Command{
 			}, nil)
 		}
 
-		tw := output.NewTableWriter(r.Out)
+		tw := output.NewTableWriter(ctx.R.Out)
 		tw.Header("ID", "Title")
 		for _, p := range photos {
 			tw.Row(p.ID, p.Title)
 		}
 		return tw.Flush()
-	},
-}
-
-var albumsCreateCmd = &cobra.Command{
-	Use:   "create",
-	Short: "Create a new album",
-	RunE: withAuth("albums.create", func(ctx *CmdContext) error {
-		title, _ := ctx.Cmd.Flags().GetString("title")
-		description, _ := ctx.Cmd.Flags().GetString("description")
-		primaryPhotoID, _ := ctx.Cmd.Flags().GetString("primary-photo-id")
-
-		if title == "" {
-			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrValidationFailed, "title is required"))
-		}
-		if primaryPhotoID == "" {
-			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrValidationFailed, "primary-photo-id is required"))
-		}
-
-		return ctx.runMutation(mutationSpec{
-			Command:  "albums.create",
-			Method:   "flickr.photosets.create",
-			Resource: map[string]any{"title": title, "primary_photo_id": primaryPhotoID},
-			PlanMsg:  fmt.Sprintf("Would create album %q with primary photo %s\n", title, primaryPhotoID),
-			PlanData: map[string]any{"title": title, "primary_photo_id": primaryPhotoID},
-		}, func() (any, error) {
-			params := map[string]string{"title": title, "primary_photo_id": primaryPhotoID}
-			if description != "" {
-				params["description"] = description
-			}
-			var result struct {
-				Photoset struct {
-					ID string `json:"id"`
-				} `json:"photoset"`
-				Stat string `json:"stat"`
-			}
-			if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.create", params, &result); err != nil {
-				return nil, ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
-			}
-			ctx.R.Human("Created album %s\n", result.Photoset.ID)
-			return map[string]any{"id": result.Photoset.ID, "title": title}, nil
-		})
-	}),
-}
-
-var albumsUpdateCmd = &cobra.Command{
-	Use:   "update [album-id]",
-	Short: "Update album metadata",
-	Args:  cobra.ExactArgs(1),
-	RunE: withAuth("albums.update", func(ctx *CmdContext) error {
-		albumID := ctx.Args[0]
-		title, _ := ctx.Cmd.Flags().GetString("title")
-		description, _ := ctx.Cmd.Flags().GetString("description")
-		primaryPhotoID, _ := ctx.Cmd.Flags().GetString("primary-photo-id")
-
-		return ctx.runMutation(mutationSpec{
-			Command:  "albums.update",
-			Method:   "flickr.photosets.editMeta",
-			Resource: map[string]any{"album_id": albumID},
-			PlanMsg:  fmt.Sprintf("Would update album %s\n", albumID),
-			PlanData: map[string]any{"id": albumID},
-		}, func() (any, error) {
-			params := map[string]string{"photoset_id": albumID}
-			if title != "" {
-				params["title"] = title
-			}
-			if description != "" {
-				params["description"] = description
-			}
-			if primaryPhotoID != "" {
-				params["primary_photo_id"] = primaryPhotoID
-			}
-			if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.editMeta", params, nil); err != nil {
-				return nil, ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
-			}
-			ctx.R.Human("Updated album %s\n", albumID)
-			return map[string]any{"id": albumID}, nil
-		})
-	}),
-}
-
-var albumsDeleteCmd = &cobra.Command{
-	Use:   "delete [album-id]",
-	Short: "Delete an album",
-	Args:  cobra.ExactArgs(1),
-	RunE: withAuth("albums.delete", func(ctx *CmdContext) error {
-		albumID := ctx.Args[0]
-		return ctx.runMutation(mutationSpec{
-			Command:  "albums.delete",
-			Method:   "flickr.photosets.delete",
-			Resource: map[string]any{"album_id": albumID},
-			PlanMsg:  fmt.Sprintf("Would delete album %s\n", albumID),
-			PlanData: map[string]any{"id": albumID},
-		}, func() (any, error) {
-			if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.delete", map[string]string{"photoset_id": albumID}, nil); err != nil {
-				return nil, ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
-			}
-			ctx.R.Human("Deleted album %s\n", albumID)
-			return map[string]any{"id": albumID}, nil
-		})
-	}),
-}
-
-var albumsAddPhotosCmd = &cobra.Command{
-	Use:   "add-photos [album-id]",
-	Short: "Add photos to an album",
-	Args:  cobra.ExactArgs(1),
-	RunE: withAuth("albums.add-photos", func(ctx *CmdContext) error {
-		albumID := ctx.Args[0]
-		photoIDs, _ := ctx.Cmd.Flags().GetStringSlice("photo-id")
-		if len(photoIDs) == 0 {
-			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrValidationFailed, "--photo-id is required"))
-		}
-		return ctx.runMutation(mutationSpec{
-			Command:  "albums.add-photos",
-			Method:   "flickr.photosets.addPhoto",
-			Resource: map[string]any{"album_id": albumID, "photo_ids": photoIDs},
-			PlanMsg:  fmt.Sprintf("Would add %d photos to album %s\n", len(photoIDs), albumID),
-			PlanData: map[string]any{"album_id": albumID, "photo_ids": photoIDs},
-		}, func() (any, error) {
-			var added []string
-			var errs []map[string]any
-			for _, photoID := range photoIDs {
-				if err := ctx.Client.AddToAlbum(ctx.Cmd.Context(), albumID, photoID); err != nil {
-					errs = append(errs, map[string]any{"photo_id": photoID, "error": err.Error()})
-				} else {
-					added = append(added, photoID)
-				}
-			}
-			if len(errs) > 0 {
-				ctx.R.Human("Added %d/%d photos to album %s\n", len(added), len(photoIDs), albumID)
-				return nil, ctx.R.Failure(ctx.Meta, output.ErrorWithDetails(
-					model.ErrFlickrAPI,
-					fmt.Sprintf("failed to add %d photos", len(errs)),
-					map[string]any{"added": added, "errors": errs},
-				))
-			}
-			ctx.R.Human("Added %d photos to album %s\n", len(added), albumID)
-			return map[string]any{"album_id": albumID, "added": added}, nil
-		})
-	}),
-}
-
-var albumsRemovePhotosCmd = &cobra.Command{
-	Use:   "remove-photos [album-id]",
-	Short: "Remove photos from an album",
-	Args:  cobra.ExactArgs(1),
-	RunE: withAuth("albums.remove-photos", func(ctx *CmdContext) error {
-		albumID := ctx.Args[0]
-		photoIDs, _ := ctx.Cmd.Flags().GetStringSlice("photo-id")
-		if len(photoIDs) == 0 {
-			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrValidationFailed, "--photo-id is required"))
-		}
-		return ctx.runMutation(mutationSpec{
-			Command:  "albums.remove-photos",
-			Method:   "flickr.photosets.removePhoto",
-			Resource: map[string]any{"album_id": albumID, "photo_ids": photoIDs},
-			PlanMsg:  fmt.Sprintf("Would remove %d photos from album %s\n", len(photoIDs), albumID),
-			PlanData: map[string]any{"album_id": albumID, "photo_ids": photoIDs},
-		}, func() (any, error) {
-			var removed []string
-			var errs []map[string]any
-			for _, photoID := range photoIDs {
-				params := map[string]string{"photoset_id": albumID, "photo_id": photoID}
-				if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.removePhoto", params, nil); err != nil {
-					errs = append(errs, map[string]any{"photo_id": photoID, "error": err.Error()})
-				} else {
-					removed = append(removed, photoID)
-				}
-			}
-			if len(errs) > 0 {
-				ctx.R.Human("Removed %d/%d photos from album %s\n", len(removed), len(photoIDs), albumID)
-				return nil, ctx.R.Failure(ctx.Meta, output.ErrorWithDetails(
-					model.ErrFlickrAPI,
-					fmt.Sprintf("failed to remove %d photos", len(errs)),
-					map[string]any{"removed": removed, "errors": errs},
-				))
-			}
-			ctx.R.Human("Removed %d photos from album %s\n", len(removed), albumID)
-			return map[string]any{"album_id": albumID, "removed": removed}, nil
-		})
 	}),
 }
 
@@ -452,28 +220,12 @@ func init() {
 	albumsListCmd.Flags().Int("per-page", 50, "items per page")
 	albumsListCmd.Flags().String("sort", "title", "sort by: title|created|updated|count")
 
-	albumsCreateCmd.Flags().String("title", "", "album title (required)")
-	albumsCreateCmd.Flags().String("description", "", "album description")
-	albumsCreateCmd.Flags().String("primary-photo-id", "", "primary photo ID (required by Flickr)")
-
-	albumsUpdateCmd.Flags().String("title", "", "album title")
-	albumsUpdateCmd.Flags().String("description", "", "album description")
-	albumsUpdateCmd.Flags().String("primary-photo-id", "", "primary photo ID")
-
 	albumsPhotosCmd.Flags().Int("page", 1, "page number")
 	albumsPhotosCmd.Flags().Int("per-page", 50, "items per page")
 	albumsPhotosCmd.Flags().String("privacy", "", "privacy level filter")
 	albumsPhotosCmd.Flags().String("extras", "", "extra fields CSV")
 
-	albumsAddPhotosCmd.Flags().StringSlice("photo-id", nil, "photo ID to add (repeatable, required)")
-	albumsRemovePhotosCmd.Flags().StringSlice("photo-id", nil, "photo ID to remove (repeatable, required)")
-
 	albumsCmd.AddCommand(albumsListCmd)
 	albumsCmd.AddCommand(albumsShowCmd)
-	albumsCmd.AddCommand(albumsCreateCmd)
-	albumsCmd.AddCommand(albumsUpdateCmd)
-	albumsCmd.AddCommand(albumsDeleteCmd)
 	albumsCmd.AddCommand(albumsPhotosCmd)
-	albumsCmd.AddCommand(albumsAddPhotosCmd)
-	albumsCmd.AddCommand(albumsRemovePhotosCmd)
 }

@@ -71,24 +71,10 @@ var photosSearchCmd = &cobra.Command{
 			params["text"] = text
 		}
 		if tags, _ := ctx.Cmd.Flags().GetStringSlice("tag"); len(tags) > 0 {
-			var tagsStr strings.Builder
-			for i, t := range tags {
-				if i > 0 {
-					tagsStr.WriteString(",")
-				}
-				tagsStr.WriteString(t)
-			}
-			params["tags"] = tagsStr.String()
+			params["tags"] = strings.Join(tags, ",")
 		}
 		if machineTags, _ := ctx.Cmd.Flags().GetStringSlice("machine-tag"); len(machineTags) > 0 {
-			var mtStr strings.Builder
-			for i, mt := range machineTags {
-				if i > 0 {
-					mtStr.WriteString(",")
-				}
-				mtStr.WriteString(mt)
-			}
-			params["machine_tags"] = mtStr.String()
+			params["machine_tags"] = strings.Join(machineTags, ",")
 		}
 		if minUpload, _ := ctx.Cmd.Flags().GetString("min-upload-date"); minUpload != "" {
 			params["min_upload_date"] = minUpload

@@ -48,11 +48,7 @@ Free accounts cannot create API keys as of 2024.
 			StartedAt: app.StartedAt,
 		}
 
-		// Load config
-		cfgPath := app.ConfigFile
-		if cfgPath == "" {
-			cfgPath = config.DefaultConfigPath()
-		}
+		cfgPath := authConfigPath(app)
 		cfg, err := config.LoadOrCreate(cfgPath)
 		if err != nil {
 			return r.Failure(meta, output.Errorf(model.ErrConfig, "loading config: %v", err))
@@ -63,7 +59,6 @@ Free accounts cannot create API keys as of 2024.
 			profile = &config.Profile{}
 		}
 
-		// Check if already authenticated (unless --force)
 		force, _ := cmd.Flags().GetBool("force")
 		creds, err := config.CredentialsFromProfileAndEnv(profile)
 		if err != nil {
@@ -79,34 +74,17 @@ Free accounts cannot create API keys as of 2024.
 			return r.Success(meta, loginInfo, nil)
 		}
 
-		// Resolve API key and secret
 		apiKey, apiSecret, err := resolveCredentials(cmd, &r, meta, creds)
 		if err != nil {
 			return err
 		}
 
-		// OAuth flow
 		callbackType, _ := cmd.Flags().GetString("callback")
 		perms, _ := cmd.Flags().GetString("perms")
 
 		client := flickr.NewClient(apiKey, apiSecret, "", "")
 
-		// Apply endpoint overrides from config (used for testing)
-		if profile.Endpoints.REST != "" {
-			client.Endpoints.REST = profile.Endpoints.REST
-		}
-		if profile.Endpoints.Upload != "" {
-			client.Endpoints.Upload = profile.Endpoints.Upload
-		}
-		if profile.Endpoints.RequestToken != "" {
-			client.Endpoints.RequestToken = profile.Endpoints.RequestToken
-		}
-		if profile.Endpoints.Authorize != "" {
-			client.Endpoints.Authorize = profile.Endpoints.Authorize
-		}
-		if profile.Endpoints.AccessToken != "" {
-			client.Endpoints.AccessToken = profile.Endpoints.AccessToken
-		}
+		applyEndpointOverrides(client, &profile.Endpoints)
 
 		if callbackType == "" {
 			if isTerminal() {
@@ -147,13 +125,11 @@ Free accounts cannot create API keys as of 2024.
 			verifier = v
 		}
 
-		// Exchange for access token
 		accessToken, err := client.AccessToken(cmd.Context(), reqToken.Token, reqToken.TokenSecret, verifier)
 		if err != nil {
 			return r.Failure(meta, output.Errorf(model.ErrAuthFailed, "access token: %v", err))
 		}
 
-		// Save credentials
 		profile.APIKey = apiKey
 		profile.APISecret = apiSecret
 		profile.OAuthToken = accessToken.Token
@@ -174,6 +150,13 @@ Free accounts cannot create API keys as of 2024.
 			"permissions": perms,
 		}, nil)
 	},
+}
+
+func authConfigPath(app *AppContext) string {
+	if app.ConfigFile != "" {
+		return app.ConfigFile
+	}
+	return config.DefaultConfigPath()
 }
 
 func handleRequestTokenError(r output.Renderer, meta output.RuntimeMetaInput, err error) error {
@@ -241,10 +224,7 @@ var authStatusCmd = &cobra.Command{
 			StartedAt: app.StartedAt,
 		}
 
-		cfgPath := app.ConfigFile
-		if cfgPath == "" {
-			cfgPath = config.DefaultConfigPath()
-		}
+		cfgPath := authConfigPath(app)
 		cfg, err := config.Load(cfgPath)
 		if err != nil {
 			return r.Failure(meta, output.ErrorWithDetails(
@@ -304,10 +284,7 @@ var authLogoutCmd = &cobra.Command{
 			StartedAt: app.StartedAt,
 		}
 
-		cfgPath := app.ConfigFile
-		if cfgPath == "" {
-			cfgPath = config.DefaultConfigPath()
-		}
+		cfgPath := authConfigPath(app)
 		cfg, err := config.Load(cfgPath)
 		if err != nil {
 			return r.Failure(meta, output.Errorf(model.ErrConfig, "loading config: %v", err))
@@ -328,7 +305,6 @@ var authLogoutCmd = &cobra.Command{
 			}, nil)
 		}
 
-		// Clear OAuth credentials but keep API key (user may want to re-auth)
 		profile.OAuthToken = ""
 		profile.OAuthTokenSecret = ""
 		profile.Permissions = ""
@@ -361,7 +337,6 @@ func init() {
 }
 
 // isTerminal is a package-level seam for testing.
-// Override in tests to control interactive/non-interactive behavior.
 var isTerminal = func() bool {
 	fi, err := os.Stdin.Stat()
 	if err != nil {

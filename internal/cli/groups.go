@@ -17,26 +17,9 @@ var groupsCmd = &cobra.Command{
 var groupsListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List groups you belong to",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "groups.list",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		page, _ := cmd.Flags().GetInt("page")
-		perPage, _ := cmd.Flags().GetInt("per-page")
+	RunE: withAuth("groups.list", func(ctx *CmdContext) error {
+		page, _ := ctx.Cmd.Flags().GetInt("page")
+		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
 
 		params := map[string]string{
 			"page":     fmt.Sprintf("%d", page),
@@ -59,12 +42,12 @@ var groupsListCmd = &cobra.Command{
 			} `json:"groups"`
 		}
 
-		if err := client.Call(cmd.Context(), "flickr.groups.getList", params, &result); err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.groups.getList", params, &result); err != nil {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
-		if app.JSON {
-			return r.Success(meta, map[string]any{
+		if ctx.App.JSON {
+			return ctx.R.Success(ctx.Meta, map[string]any{
 				"groups": result.Groups.Group,
 				"page":   result.Groups.Page,
 				"pages":  result.Groups.Pages,
@@ -73,39 +56,22 @@ var groupsListCmd = &cobra.Command{
 		}
 
 		for _, g := range result.Groups.Group {
-			r.Human("%s\t%s (%d members)\n", g.ID, g.Name, g.Members)
+			ctx.R.Human("%s\t%s (%d members)\n", g.ID, g.Name, g.Members)
 		}
 		return nil
-	},
+	}),
 }
 
 var groupsSearchCmd = &cobra.Command{
 	Use:   "search [text]",
 	Short: "Search for groups",
 	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "groups.search",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		page, _ := cmd.Flags().GetInt("page")
-		perPage, _ := cmd.Flags().GetInt("per-page")
+	RunE: withAuth("groups.search", func(ctx *CmdContext) error {
+		page, _ := ctx.Cmd.Flags().GetInt("page")
+		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
 
 		params := map[string]string{
-			"text":     args[0],
+			"text":     ctx.Args[0],
 			"page":     fmt.Sprintf("%d", page),
 			"per_page": fmt.Sprintf("%d", perPage),
 		}
@@ -124,12 +90,12 @@ var groupsSearchCmd = &cobra.Command{
 			} `json:"groups"`
 		}
 
-		if err := client.Call(cmd.Context(), "flickr.groups.search", params, &result); err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.groups.search", params, &result); err != nil {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
-		if app.JSON {
-			return r.Success(meta, map[string]any{
+		if ctx.App.JSON {
+			return ctx.R.Success(ctx.Meta, map[string]any{
 				"groups": result.Groups.Group,
 				"page":   result.Groups.Page,
 				"pages":  result.Groups.Pages,
@@ -138,10 +104,10 @@ var groupsSearchCmd = &cobra.Command{
 		}
 
 		for _, g := range result.Groups.Group {
-			r.Human("%s\t%s (%d members)\n", g.ID, g.Name, g.Members)
+			ctx.R.Human("%s\t%s (%d members)\n", g.ID, g.Name, g.Members)
 		}
 		return nil
-	},
+	}),
 }
 
 func init() {

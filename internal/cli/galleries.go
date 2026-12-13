@@ -17,26 +17,9 @@ var galleriesCmd = &cobra.Command{
 var galleriesListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List galleries",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "galleries.list",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		page, _ := cmd.Flags().GetInt("page")
-		perPage, _ := cmd.Flags().GetInt("per-page")
+	RunE: withAuth("galleries.list", func(ctx *CmdContext) error {
+		page, _ := ctx.Cmd.Flags().GetInt("page")
+		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
 
 		params := map[string]string{
 			"user_id":  "me",
@@ -59,12 +42,12 @@ var galleriesListCmd = &cobra.Command{
 			} `json:"galleries"`
 		}
 
-		if err := client.Call(cmd.Context(), "flickr.galleries.getList", params, &result); err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.galleries.getList", params, &result); err != nil {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
-		if app.JSON {
-			return r.Success(meta, map[string]any{
+		if ctx.App.JSON {
+			return ctx.R.Success(ctx.Meta, map[string]any{
 				"galleries": result.Galleries.Gallery,
 				"page":      result.Galleries.Page,
 				"pages":     result.Galleries.Pages,
@@ -73,39 +56,22 @@ var galleriesListCmd = &cobra.Command{
 		}
 
 		for _, g := range result.Galleries.Gallery {
-			r.Human("%s\t%s (%d photos)\n", g.ID, g.Title, g.Photos)
+			ctx.R.Human("%s\t%s (%d photos)\n", g.ID, g.Title, g.Photos)
 		}
 		return nil
-	},
+	}),
 }
 
 var galleriesPhotosCmd = &cobra.Command{
 	Use:   "photos [gallery-id]",
 	Short: "List photos in a gallery",
 	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "galleries.photos",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		page, _ := cmd.Flags().GetInt("page")
-		perPage, _ := cmd.Flags().GetInt("per-page")
+	RunE: withAuth("galleries.photos", func(ctx *CmdContext) error {
+		page, _ := ctx.Cmd.Flags().GetInt("page")
+		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
 
 		params := map[string]string{
-			"gallery_id": args[0],
+			"gallery_id": ctx.Args[0],
 			"page":       fmt.Sprintf("%d", page),
 			"per_page":   fmt.Sprintf("%d", perPage),
 		}
@@ -127,12 +93,12 @@ var galleriesPhotosCmd = &cobra.Command{
 			} `json:"photos"`
 		}
 
-		if err := client.Call(cmd.Context(), "flickr.galleries.getPhotos", params, &result); err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.galleries.getPhotos", params, &result); err != nil {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
-		if app.JSON {
-			return r.Success(meta, map[string]any{
+		if ctx.App.JSON {
+			return ctx.R.Success(ctx.Meta, map[string]any{
 				"gallery": result.Gallery,
 				"photos":  result.Photos.Photo,
 				"page":    result.Photos.Page,
@@ -142,10 +108,10 @@ var galleriesPhotosCmd = &cobra.Command{
 		}
 
 		for _, p := range result.Photos.Photo {
-			r.Human("%s\t%s\n", p.ID, p.Title)
+			ctx.R.Human("%s\t%s\n", p.ID, p.Title)
 		}
 		return nil
-	},
+	}),
 }
 
 func init() {

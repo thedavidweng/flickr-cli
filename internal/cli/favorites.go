@@ -17,26 +17,9 @@ var favoritesCmd = &cobra.Command{
 var favoritesListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List favorite photos",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "favorites.list",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		page, _ := cmd.Flags().GetInt("page")
-		perPage, _ := cmd.Flags().GetInt("per-page")
+	RunE: withAuth("favorites.list", func(ctx *CmdContext) error {
+		page, _ := ctx.Cmd.Flags().GetInt("page")
+		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
 
 		params := map[string]string{
 			"user_id":  "me",
@@ -57,8 +40,8 @@ var favoritesListCmd = &cobra.Command{
 			} `json:"photos"`
 		}
 
-		if err := client.Call(cmd.Context(), "flickr.favorites.getList", params, &result); err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.favorites.getList", params, &result); err != nil {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
 		photos := make([]model.PhotoSummary, len(result.Photos.Photo))
@@ -66,8 +49,8 @@ var favoritesListCmd = &cobra.Command{
 			photos[i] = model.PhotoSummary{ID: p.ID, Title: p.Title}
 		}
 
-		if app.JSON {
-			return r.Success(meta, map[string]any{
+		if ctx.App.JSON {
+			return ctx.R.Success(ctx.Meta, map[string]any{
 				"photos": photos,
 				"page":   result.Photos.Page,
 				"pages":  result.Photos.Pages,
@@ -76,10 +59,10 @@ var favoritesListCmd = &cobra.Command{
 		}
 
 		for _, p := range photos {
-			r.Human("%s\t%s\n", p.ID, p.Title)
+			ctx.R.Human("%s\t%s\n", p.ID, p.Title)
 		}
 		return nil
-	},
+	}),
 }
 
 var favoritesAddCmd = &cobra.Command{

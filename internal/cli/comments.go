@@ -18,26 +18,9 @@ var commentsListCmd = &cobra.Command{
 	Use:   "list [photo-id]",
 	Short: "List comments on a photo",
 	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "comments.list",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
+	RunE: withAuth("comments.list", func(ctx *CmdContext) error {
 		params := map[string]string{
-			"photo_id": args[0],
+			"photo_id": ctx.Args[0],
 		}
 
 		var result struct {
@@ -51,21 +34,21 @@ var commentsListCmd = &cobra.Command{
 			} `json:"comments"`
 		}
 
-		if err := client.Call(cmd.Context(), "flickr.photos.comments.getList", params, &result); err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photos.comments.getList", params, &result); err != nil {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
-		if app.JSON {
-			return r.Success(meta, map[string]any{
+		if ctx.App.JSON {
+			return ctx.R.Success(ctx.Meta, map[string]any{
 				"comments": result.Comments.Comment,
 			}, nil)
 		}
 
 		for _, c := range result.Comments.Comment {
-			r.Human("[%s] %s: %s\n", c.ID, c.Author, c.Content)
+			ctx.R.Human("[%s] %s: %s\n", c.ID, c.Author, c.Content)
 		}
 		return nil
-	},
+	}),
 }
 
 var commentsAddCmd = &cobra.Command{
