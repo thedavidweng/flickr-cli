@@ -17,26 +17,9 @@ var contactsCmd = &cobra.Command{
 var contactsListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List your contacts",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "contacts.list",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		page, _ := cmd.Flags().GetInt("page")
-		perPage, _ := cmd.Flags().GetInt("per-page")
+	RunE: withAuth("contacts.list", func(ctx *CmdContext) error {
+		page, _ := ctx.Cmd.Flags().GetInt("page")
+		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
 
 		params := map[string]string{
 			"page":     fmt.Sprintf("%d", page),
@@ -59,12 +42,12 @@ var contactsListCmd = &cobra.Command{
 			} `json:"contacts"`
 		}
 
-		if err := client.Call(cmd.Context(), "flickr.contacts.getList", params, &result); err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.contacts.getList", params, &result); err != nil {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
-		if app.JSON {
-			return r.Success(meta, map[string]any{
+		if ctx.App.JSON {
+			return ctx.R.Success(ctx.Meta, map[string]any{
 				"contacts": result.Contacts.Contact,
 				"page":     result.Contacts.Page,
 				"pages":    result.Contacts.Pages,
@@ -73,10 +56,10 @@ var contactsListCmd = &cobra.Command{
 		}
 
 		for _, c := range result.Contacts.Contact {
-			r.Human("%s\t%s\n", c.ID, c.RealName)
+			ctx.R.Human("%s\t%s\n", c.ID, c.RealName)
 		}
 		return nil
-	},
+	}),
 }
 
 func init() {

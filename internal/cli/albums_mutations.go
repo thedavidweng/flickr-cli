@@ -1,0 +1,212 @@
+package cli
+
+import (
+	"fmt"
+
+	"github.com/spf13/cobra"
+
+	"github.com/thedavidweng/flickr-cli/internal/model"
+	"github.com/thedavidweng/flickr-cli/internal/output"
+)
+
+var albumsCreateCmd = &cobra.Command{
+	Use:   "create",
+	Short: "Create a new album",
+	RunE: withAuth("albums.create", func(ctx *CmdContext) error {
+		title, _ := ctx.Cmd.Flags().GetString("title")
+		description, _ := ctx.Cmd.Flags().GetString("description")
+		primaryPhotoID, _ := ctx.Cmd.Flags().GetString("primary-photo-id")
+
+		if title == "" {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrValidationFailed, "title is required"))
+		}
+		if primaryPhotoID == "" {
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrValidationFailed, "primary-photo-id is required"))
+		}
+
+		return ctx.runMutation(mutationSpec{
+			Command:  "albums.create",
+			Method:   "flickr.photosets.create",
+			Resource: map[string]any{"title": title, "primary_photo_id": primaryPhotoID},
+			PlanMsg:  fmt.Sprintf("Would create album %q with primary photo %s\n", title, primaryPhotoID),
+			PlanData: map[string]any{"title": title, "primary_photo_id": primaryPhotoID},
+		}, func() (any, error) {
+			params := map[string]string{"title": title, "primary_photo_id": primaryPhotoID}
+			if description != "" {
+				params["description"] = description
+			}
+			var result struct {
+				Photoset struct {
+					ID string `json:"id"`
+				} `json:"photoset"`
+				Stat string `json:"stat"`
+			}
+			if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.create", params, &result); err != nil {
+				return nil, ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+			}
+			ctx.R.Human("Created album %s\n", result.Photoset.ID)
+			return map[string]any{"id": result.Photoset.ID, "title": title}, nil
+		})
+	}),
+}
+
+var albumsUpdateCmd = &cobra.Command{
+	Use:   "update [album-id]",
+	Short: "Update album metadata",
+	Args:  cobra.ExactArgs(1),
+	RunE: withAuth("albums.update", func(ctx *CmdContext) error {
+		albumID := ctx.Args[0]
+		title, _ := ctx.Cmd.Flags().GetString("title")
+		description, _ := ctx.Cmd.Flags().GetString("description")
+		primaryPhotoID, _ := ctx.Cmd.Flags().GetString("primary-photo-id")
+
+		return ctx.runMutation(mutationSpec{
+			Command:  "albums.update",
+			Method:   "flickr.photosets.editMeta",
+			Resource: map[string]any{"album_id": albumID},
+			PlanMsg:  fmt.Sprintf("Would update album %s\n", albumID),
+			PlanData: map[string]any{"id": albumID},
+		}, func() (any, error) {
+			params := map[string]string{"photoset_id": albumID}
+			if title != "" {
+				params["title"] = title
+			}
+			if description != "" {
+				params["description"] = description
+			}
+			if primaryPhotoID != "" {
+				params["primary_photo_id"] = primaryPhotoID
+			}
+			if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.editMeta", params, nil); err != nil {
+				return nil, ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+			}
+			ctx.R.Human("Updated album %s\n", albumID)
+			return map[string]any{"id": albumID}, nil
+		})
+	}),
+}
+
+var albumsDeleteCmd = &cobra.Command{
+	Use:   "delete [album-id]",
+	Short: "Delete an album",
+	Args:  cobra.ExactArgs(1),
+	RunE: withAuth("albums.delete", func(ctx *CmdContext) error {
+		albumID := ctx.Args[0]
+		return ctx.runMutation(mutationSpec{
+			Command:  "albums.delete",
+			Method:   "flickr.photosets.delete",
+			Resource: map[string]any{"album_id": albumID},
+			PlanMsg:  fmt.Sprintf("Would delete album %s\n", albumID),
+			PlanData: map[string]any{"id": albumID},
+		}, func() (any, error) {
+			if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.delete", map[string]string{"photoset_id": albumID}, nil); err != nil {
+				return nil, ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+			}
+			ctx.R.Human("Deleted album %s\n", albumID)
+			return map[string]any{"id": albumID}, nil
+		})
+	}),
+}
+
+var albumsAddPhotosCmd = &cobra.Command{
+	Use:   "add-photos [album-id]",
+	Short: "Add photos to an album",
+	Args:  cobra.ExactArgs(1),
+	RunE: withAuth("albums.add-photos", func(ctx *CmdContext) error {
+		photoIDs, _ := ctx.Cmd.Flags().GetStringSlice("photo-id")
+		return runAlbumPhotoBatch(ctx, ctx.Args[0], photoIDs, &albumPhotoBatchSpec{
+			command:     "albums.add-photos",
+			method:      "flickr.photosets.addPhoto",
+			action:      "add",
+			done:        "Added",
+			preposition: "to",
+			resultKey:   "added",
+			mutate: func(ctx *CmdContext, albumID, photoID string) error {
+				return ctx.Client.AddToAlbum(ctx.Cmd.Context(), albumID, photoID)
+			},
+		})
+	}),
+}
+
+var albumsRemovePhotosCmd = &cobra.Command{
+	Use:   "remove-photos [album-id]",
+	Short: "Remove photos from an album",
+	Args:  cobra.ExactArgs(1),
+	RunE: withAuth("albums.remove-photos", func(ctx *CmdContext) error {
+		photoIDs, _ := ctx.Cmd.Flags().GetStringSlice("photo-id")
+		return runAlbumPhotoBatch(ctx, ctx.Args[0], photoIDs, &albumPhotoBatchSpec{
+			command:     "albums.remove-photos",
+			method:      "flickr.photosets.removePhoto",
+			action:      "remove",
+			done:        "Removed",
+			preposition: "from",
+			resultKey:   "removed",
+			mutate: func(ctx *CmdContext, albumID, photoID string) error {
+				params := map[string]string{"photoset_id": albumID, "photo_id": photoID}
+				return ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.removePhoto", params, nil)
+			},
+		})
+	}),
+}
+
+type albumPhotoBatchSpec struct {
+	command     string
+	method      string
+	action      string
+	done        string
+	preposition string
+	resultKey   string
+	mutate      func(ctx *CmdContext, albumID, photoID string) error
+}
+
+func runAlbumPhotoBatch(ctx *CmdContext, albumID string, photoIDs []string, spec *albumPhotoBatchSpec) error {
+	if len(photoIDs) == 0 {
+		return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrValidationFailed, "--photo-id is required"))
+	}
+	return ctx.runMutation(mutationSpec{
+		Command:  spec.command,
+		Method:   spec.method,
+		Resource: map[string]any{"album_id": albumID, "photo_ids": photoIDs},
+		PlanMsg:  fmt.Sprintf("Would %s %d photos %s album %s\n", spec.action, len(photoIDs), spec.preposition, albumID),
+		PlanData: map[string]any{"album_id": albumID, "photo_ids": photoIDs},
+	}, func() (any, error) {
+		var changed []string
+		var errs []map[string]any
+		for _, photoID := range photoIDs {
+			if err := spec.mutate(ctx, albumID, photoID); err != nil {
+				errs = append(errs, map[string]any{"photo_id": photoID, "error": err.Error()})
+			} else {
+				changed = append(changed, photoID)
+			}
+		}
+		if len(errs) > 0 {
+			ctx.R.Human("%s %d/%d photos %s album %s\n", spec.done, len(changed), len(photoIDs), spec.preposition, albumID)
+			return nil, ctx.R.Failure(ctx.Meta, output.ErrorWithDetails(
+				model.ErrFlickrAPI,
+				fmt.Sprintf("failed to %s %d photos", spec.action, len(errs)),
+				map[string]any{spec.resultKey: changed, "errors": errs},
+			))
+		}
+		ctx.R.Human("%s %d photos %s album %s\n", spec.done, len(changed), spec.preposition, albumID)
+		return map[string]any{"album_id": albumID, spec.resultKey: changed}, nil
+	})
+}
+
+func init() {
+	albumsCreateCmd.Flags().String("title", "", "album title (required)")
+	albumsCreateCmd.Flags().String("description", "", "album description")
+	albumsCreateCmd.Flags().String("primary-photo-id", "", "primary photo ID (required by Flickr)")
+
+	albumsUpdateCmd.Flags().String("title", "", "album title")
+	albumsUpdateCmd.Flags().String("description", "", "album description")
+	albumsUpdateCmd.Flags().String("primary-photo-id", "", "primary photo ID")
+
+	albumsAddPhotosCmd.Flags().StringSlice("photo-id", nil, "photo ID to add (repeatable, required)")
+	albumsRemovePhotosCmd.Flags().StringSlice("photo-id", nil, "photo ID to remove (repeatable, required)")
+
+	albumsCmd.AddCommand(albumsCreateCmd)
+	albumsCmd.AddCommand(albumsUpdateCmd)
+	albumsCmd.AddCommand(albumsDeleteCmd)
+	albumsCmd.AddCommand(albumsAddPhotosCmd)
+	albumsCmd.AddCommand(albumsRemovePhotosCmd)
+}

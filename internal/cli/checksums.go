@@ -18,58 +18,41 @@ var checksumsCmd = &cobra.Command{
 var checksumsAddCmd = &cobra.Command{
 	Use:   "add",
 	Short: "Add checksum machine tags to photos",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "checksums.add",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		if app.ReadOnly {
-			return r.Failure(meta, output.ErrorWithDetails(
+	RunE: withAuth("checksums.add", func(ctx *CmdContext) error {
+		if ctx.App.ReadOnly {
+			return ctx.R.Failure(ctx.Meta, output.ErrorWithDetails(
 				model.ErrReadOnlyViolation,
 				"Operation blocked by --read-only flag",
 				map[string]any{"command": "checksums.add", "flag": "--read-only"},
 			))
 		}
 
-		hashAlgo, _ := cmd.Flags().GetString("hash")
-		userID, _ := cmd.Flags().GetString("user-id")
-		force, _ := cmd.Flags().GetBool("force")
-		tmpDir, _ := cmd.Flags().GetString("tmp-dir")
-		page, _ := cmd.Flags().GetInt("page")
-		perPage, _ := cmd.Flags().GetInt("per-page")
+		hashAlgo, _ := ctx.Cmd.Flags().GetString("hash")
+		userID, _ := ctx.Cmd.Flags().GetString("user-id")
+		force, _ := ctx.Cmd.Flags().GetBool("force")
+		tmpDir, _ := ctx.Cmd.Flags().GetString("tmp-dir")
+		page, _ := ctx.Cmd.Flags().GetInt("page")
+		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
 
 		tagger := &checksum.Tagger{
-			API:  client,
-			HTTP: client.HTTP,
+			API:  ctx.Client,
+			HTTP: ctx.Client.HTTP,
 		}
 
-		result, err := tagger.Add(cmd.Context(), &checksum.AddOptions{
+		result, err := tagger.Add(ctx.Cmd.Context(), &checksum.AddOptions{
 			HashAlgo: hashAlgo,
 			UserID:   userID,
 			Force:    force,
 			TmpDir:   tmpDir,
 			Page:     page,
 			PerPage:  perPage,
-			DryRun:   app.DryRun,
+			DryRun:   ctx.App.DryRun,
 		})
 		if err != nil {
 			if err := checksum.ValidateAlgorithm(hashAlgo); err != nil {
-				return r.Failure(meta, output.Errorf(model.ErrValidationFailed, "%v", err))
+				return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrValidationFailed, "%v", err))
 			}
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
 		var warnings []string
@@ -80,47 +63,30 @@ var checksumsAddCmd = &cobra.Command{
 			warnings = append(warnings, fmt.Sprintf("%d photo(s) failed", result.Failed))
 		}
 
-		return r.Success(meta, result, warnings)
-	},
+		return ctx.R.Success(ctx.Meta, result, warnings)
+	}),
 }
 
 var checksumsVerifyCmd = &cobra.Command{
 	Use:   "verify",
 	Short: "Verify checksums against original files",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "checksums.verify",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
-		if err := requireAuth(&r, meta, client); err != nil {
-			return err
-		}
-
-		tmpDir, _ := cmd.Flags().GetString("tmp-dir")
-		page, _ := cmd.Flags().GetInt("page")
-		perPage, _ := cmd.Flags().GetInt("per-page")
+	RunE: withAuth("checksums.verify", func(ctx *CmdContext) error {
+		tmpDir, _ := ctx.Cmd.Flags().GetString("tmp-dir")
+		page, _ := ctx.Cmd.Flags().GetInt("page")
+		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
 
 		verifier := &checksum.Verifier{
-			API:  client,
-			HTTP: client.HTTP,
+			API:  ctx.Client,
+			HTTP: ctx.Client.HTTP,
 		}
 
-		report, err := verifier.Verify(cmd.Context(), checksum.VerifyOptions{
+		report, err := verifier.Verify(ctx.Cmd.Context(), checksum.VerifyOptions{
 			TmpDir:  tmpDir,
 			Page:    page,
 			PerPage: perPage,
 		})
 		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
 		}
 
 		var warnings []string
@@ -131,8 +97,8 @@ var checksumsVerifyCmd = &cobra.Command{
 			warnings = append(warnings, fmt.Sprintf("%d photo(s) could not be verified", report.Summary.Failed))
 		}
 
-		return r.Success(meta, report, warnings)
-	},
+		return ctx.R.Success(ctx.Meta, report, warnings)
+	}),
 }
 
 var checksumsSearchCmd = &cobra.Command{
