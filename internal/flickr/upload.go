@@ -97,6 +97,17 @@ func writeUploadForm(writer *multipart.Writer, f io.Reader, filePath string, fie
 	return nil
 }
 
+func writeUploadFormAsync(pw *io.PipeWriter, writer *multipart.Writer, f io.ReadCloser, filePath string, fields []uploadField) {
+	go func() {
+		defer func() { _ = f.Close() }()
+		err := writeUploadForm(writer, f, filePath, fields)
+		if closeErr := writer.Close(); err == nil {
+			err = closeErr
+		}
+		_ = pw.CloseWithError(err)
+	}()
+}
+
 // Upload uploads a photo to Flickr.
 func (c *Client) Upload(ctx context.Context, filePath string, opts *UploadOptions) (*UploadResult, error) {
 	f, err := os.Open(filePath)
@@ -127,18 +138,28 @@ func (c *Client) Upload(ctx context.Context, filePath string, opts *UploadOption
 		_ = pw.Close()
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
+	boundary := writer.Boundary()
+	req.GetBody = func() (io.ReadCloser, error) {
+		replayFile, err := os.Open(filePath)
+		if err != nil {
+			return nil, err
+		}
+		replayReader, replayPipeWriter := io.Pipe()
+		replayWriter := multipart.NewWriter(replayPipeWriter)
+		if err := replayWriter.SetBoundary(boundary); err != nil {
+			_ = replayFile.Close()
+			_ = replayReader.Close()
+			_ = replayPipeWriter.Close()
+			return nil, fmt.Errorf("setting multipart boundary: %w", err)
+		}
+		writeUploadFormAsync(replayPipeWriter, replayWriter, replayFile, filePath, fields)
+		return replayReader, nil
+	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	req.Header.Set("Authorization", AuthorizationHeader(oauthParams))
 	req.Header.Set("User-Agent", c.UserAgent)
 
-	go func() {
-		defer func() { _ = f.Close() }()
-		err := writeUploadForm(writer, f, filePath, fields)
-		if closeErr := writer.Close(); err == nil {
-			err = closeErr
-		}
-		_ = pw.CloseWithError(err)
-	}()
+	writeUploadFormAsync(pw, writer, f, filePath, fields)
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
