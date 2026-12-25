@@ -5,11 +5,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 )
+
+// HTTP is the shared Piwigo download client.
+var HTTP = &http.Client{
+	Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	},
+}
 
 // Client is a Piwigo REST API client.
 type Client struct {
@@ -133,49 +151,6 @@ func (c *Client) GetCategoryImages(ctx context.Context, categoryID string, page,
 	}
 
 	return result.Images, result.Paging.TotalPages, nil
-}
-
-// GetImageInfo returns detailed information about an image.
-func (c *Client) GetImageInfo(ctx context.Context, imageID string) (*ImageInfo, error) {
-	params := map[string]string{
-		"image_id": imageID,
-	}
-
-	var result struct {
-		Stat  string    `json:"stat"`
-		Image ImageInfo `json:"result"`
-	}
-
-	if err := c.call(ctx, "pwg.images.getInfo", params, &result); err != nil {
-		return nil, fmt.Errorf("getting image info: %w", err)
-	}
-
-	return &result.Image, nil
-}
-
-// GetTags returns all tags.
-func (c *Client) GetTags(ctx context.Context) ([]Tag, error) {
-	params := map[string]string{
-		"sort_by": "counter",
-	}
-
-	var result struct {
-		Stat string `json:"stat"`
-		Tags []Tag  `json:"result"`
-	}
-
-	if err := c.call(ctx, "pwg.tags.getList", params, &result); err != nil {
-		return nil, fmt.Errorf("getting tags: %w", err)
-	}
-
-	return result.Tags, nil
-}
-
-// Tag represents a Piwigo tag.
-type Tag struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Count int    `json:"counter"`
 }
 
 // ImageExists checks if images exist by their MD5 checksums.

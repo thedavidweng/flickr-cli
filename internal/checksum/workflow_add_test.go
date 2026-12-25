@@ -202,3 +202,61 @@ func TestOriginalSourceURLGetSizesError(t *testing.T) {
 		t.Fatal("expected error for getSizes failure")
 	}
 }
+
+func TestTaggerAddConcurrentPreservesOrder(t *testing.T) {
+	fixture := []byte("ordered tagger photo")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(fixture)
+	}))
+	defer server.Close()
+
+	api := newBenchmarkFlickrAPI(8, "", server.URL)
+	tagger := &Tagger{API: api, HTTP: server.Client()}
+	result, err := tagger.Add(context.Background(), &AddOptions{
+		HashAlgo:    "md5",
+		UserID:      "me",
+		Page:        1,
+		PerPage:     8,
+		Concurrency: 3,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Added != 8 {
+		t.Fatalf("expected added=8, got %d", result.Added)
+	}
+	for i, detail := range result.Details {
+		want := fmt.Sprintf("bench-photo-%02d", i)
+		if detail.PhotoID != want {
+			t.Errorf("details[%d].PhotoID = %q, want %q", i, detail.PhotoID, want)
+		}
+	}
+}
+
+func TestVerifierVerifyConcurrentPreservesOrder(t *testing.T) {
+	fixture := []byte("ordered verifier photo")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(fixture)
+	}))
+	defer server.Close()
+
+	api := newBenchmarkFlickrAPI(8, FormatMachineTag("md5", md5Hex(fixture)), server.URL)
+	verifier := &Verifier{API: api, HTTP: server.Client()}
+	report, err := verifier.Verify(context.Background(), VerifyOptions{
+		Page:        1,
+		PerPage:     8,
+		Concurrency: 3,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if report.Summary.Valid != 8 {
+		t.Fatalf("expected valid=8, got %d", report.Summary.Valid)
+	}
+	for i, result := range report.Results {
+		want := fmt.Sprintf("bench-photo-%02d", i)
+		if result.PhotoID != want {
+			t.Errorf("results[%d].PhotoID = %q, want %q", i, result.PhotoID, want)
+		}
+	}
+}

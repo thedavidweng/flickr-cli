@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/thedavidweng/flickr-cli/internal/flickr"
 	"github.com/thedavidweng/flickr-cli/internal/testutil"
 )
 
@@ -214,6 +217,135 @@ func BenchmarkDownloadAndHash(b *testing.B) {
 	for b.Loop() {
 		if _, err := downloadAndHash(ctx, client, url, "md5"); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+type benchmarkPhoto struct {
+	id        string
+	tags      string
+	sourceURL string
+}
+
+type benchmarkFlickrAPI struct {
+	flickr.FlickrAPI
+	photos []benchmarkPhoto
+	byID   map[string]benchmarkPhoto
+}
+
+func newBenchmarkFlickrAPI(count int, machineTag, sourceURL string) *benchmarkFlickrAPI {
+	api := &benchmarkFlickrAPI{
+		photos: make([]benchmarkPhoto, 0, count),
+		byID:   make(map[string]benchmarkPhoto, count),
+	}
+	for i := 0; i < count; i++ {
+		id := fmt.Sprintf("bench-photo-%02d", i)
+		photo := benchmarkPhoto{
+			id:        id,
+			tags:      machineTag,
+			sourceURL: sourceURL + "/" + id + ".jpg",
+		}
+		api.photos = append(api.photos, photo)
+		api.byID[id] = photo
+	}
+	return api
+}
+
+func (a *benchmarkFlickrAPI) Call(_ context.Context, method string, params map[string]string, out any) error {
+	switch method {
+	case "flickr.people.getPhotos", "flickr.photos.search":
+		photos := make([]map[string]string, 0, len(a.photos))
+		for _, photo := range a.photos {
+			photos = append(photos, map[string]string{"id": photo.id, "title": photo.id})
+		}
+		return writeBenchmarkJSON(out, map[string]any{
+			"photos": map[string]any{
+				"photo": photos,
+				"total": len(photos),
+			},
+		})
+	case "flickr.photos.getInfo":
+		photo := a.byID[params["photo_id"]]
+		tags := []map[string]any{}
+		if photo.tags != "" {
+			tags = append(tags, map[string]any{"raw": photo.tags, "machine": 1})
+		}
+		return writeBenchmarkJSON(out, map[string]any{
+			"photo": map[string]any{
+				"id":   photo.id,
+				"tags": map[string]any{"tag": tags},
+			},
+		})
+	case "flickr.photos.addTags":
+		return nil
+	default:
+		return nil
+	}
+}
+
+func (a *benchmarkFlickrAPI) GetSizes(_ context.Context, photoID string) ([]flickr.Size, error) {
+	photo := a.byID[photoID]
+	return []flickr.Size{{Label: "Original", Source: photo.sourceURL, URL: photo.sourceURL, Media: "photo"}}, nil
+}
+
+func writeBenchmarkJSON(out, value any) error {
+	if out == nil {
+		return nil
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, out)
+}
+
+func benchmarkPhotoServer(b *testing.B, fixture []byte) *httptest.Server {
+	b.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(2 * time.Millisecond)
+		_, _ = w.Write(fixture)
+	}))
+	b.Cleanup(server.Close)
+	return server
+}
+
+func BenchmarkTaggerAdd(b *testing.B) {
+	fixture := []byte("tagger benchmark photo")
+	server := benchmarkPhotoServer(b, fixture)
+	api := newBenchmarkFlickrAPI(16, "", server.URL)
+	tagger := &Tagger{API: api, HTTP: server.Client()}
+	opts := &AddOptions{HashAlgo: "md5", UserID: "me", Page: 1, PerPage: 16}
+	ctx := context.Background()
+
+	b.ResetTimer()
+	for b.Loop() {
+		result, err := tagger.Add(ctx, opts)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if result.Added != 16 {
+			b.Fatalf("Added = %d, want 16", result.Added)
+		}
+	}
+}
+
+func BenchmarkVerifierVerify(b *testing.B) {
+	fixture := []byte("verifier benchmark photo")
+	server := benchmarkPhotoServer(b, fixture)
+	machineTag := FormatMachineTag("md5", md5Hex(fixture))
+	api := newBenchmarkFlickrAPI(16, machineTag, server.URL)
+	verifier := &Verifier{API: api, HTTP: server.Client()}
+	opts := VerifyOptions{Page: 1, PerPage: 16}
+	ctx := context.Background()
+
+	b.ResetTimer()
+	for b.Loop() {
+		report, err := verifier.Verify(ctx, opts)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if report.Summary.Valid != 16 {
+			b.Fatalf("Valid = %d, want 16", report.Summary.Valid)
 		}
 	}
 }

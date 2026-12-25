@@ -8,7 +8,18 @@ import (
 	"hash"
 	"io"
 	"os"
+	"sync"
 )
+
+const streamHashBufferSize = 64 * 1024
+
+type streamHashBuffer [streamHashBufferSize]byte
+
+var streamHashBuffers = sync.Pool{
+	New: func() any {
+		return new(streamHashBuffer)
+	},
+}
 
 // FileHash computes the hash of a file using the specified algorithm.
 func FileHash(path, algorithm string) (string, error) {
@@ -34,7 +45,13 @@ func StreamHash(r io.Reader, algorithm string) (string, error) {
 		h = sha1.New()
 	}
 
-	if _, err := io.Copy(h, r); err != nil {
+	buf, ok := streamHashBuffers.Get().(*streamHashBuffer)
+	if !ok {
+		panic("unexpected stream hash buffer type")
+	}
+	defer streamHashBuffers.Put(buf)
+
+	if _, err := io.CopyBuffer(h, r, buf[:]); err != nil {
 		return "", fmt.Errorf("hashing stream: %w", err)
 	}
 
