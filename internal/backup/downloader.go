@@ -27,6 +27,8 @@ type DownloadItem struct {
 	SizeLabel        string
 	Media            string // "photo" or "video" (from extras)
 	OriginalFormat   string // e.g. "jpg", "png" (from extras)
+	URLO             string
+	URLK             string
 }
 
 // DownloadOptions configures the downloader.
@@ -54,6 +56,10 @@ const (
 	downloadSkipped
 	downloadFailed
 )
+
+var copyBufferPool = sync.Pool{
+	New: func() any { return new([64 << 10]byte) },
+}
 
 // Downloader handles downloading photos.
 type Downloader struct {
@@ -117,9 +123,24 @@ func (d *Downloader) downloadItem(ctx context.Context, item *DownloadItem, opts 
 		}
 	}
 
-	// Resolve download URL: for videos use getStreamInfo, for photos use getSizes
 	var downloadURL string
 	var media string
+	sizeLabel := opts.Size
+	if sizeLabel == "" {
+		sizeLabel = item.SizeLabel
+	}
+
+	if item.Media != "video" && opts.SizeMax == 0 {
+		switch sizeLabel {
+		case "original", "o":
+			downloadURL = item.URLO
+		case "k":
+			downloadURL = item.URLK
+		}
+		if downloadURL != "" {
+			media = item.Media
+		}
+	}
 
 	if item.Media == "video" {
 		streams, err := d.Client.GetVideoStreams(ctx, item.PhotoID)
@@ -146,7 +167,7 @@ func (d *Downloader) downloadItem(ctx context.Context, item *DownloadItem, opts 
 		if opts.SizeMax > 0 {
 			size, err = flickr.SelectSizeByMaxDimension(sizes, opts.SizeMax)
 		} else {
-			size, err = flickr.SelectSize(sizes, opts.Size)
+			size, err = flickr.SelectSize(sizes, sizeLabel)
 		}
 		if err != nil {
 			return downloadFailed, fmt.Errorf("selecting size: %w", err)
@@ -189,10 +210,16 @@ func (d *Downloader) downloadItem(ctx context.Context, item *DownloadItem, opts 
 		return downloadFailed, fmt.Errorf("creating file: %w", err)
 	}
 
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	copyBuffer, ok := copyBufferPool.Get().(*[64 << 10]byte)
+	if !ok {
+		copyBuffer = new([64 << 10]byte)
+	}
+	_, copyErr := io.CopyBuffer(f, resp.Body, copyBuffer[:])
+	copyBufferPool.Put(copyBuffer)
+	if copyErr != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
-		return downloadFailed, fmt.Errorf("writing file: %w", err)
+		return downloadFailed, fmt.Errorf("writing file: %w", copyErr)
 	}
 
 	if err := f.Close(); err != nil {
@@ -223,14 +250,28 @@ func replaceExt(filePath, newExt string) string {
 func (d *Downloader) writeSidecars(ctx context.Context, item *DownloadItem, includeExif bool) {
 	params := map[string]string{"photo_id": item.PhotoID}
 	var info map[string]any
-	if err := d.Client.Call(ctx, "flickr.photos.getInfo", params, &info); err != nil {
-		log.Printf("download %s: writeSidecars getInfo failed: %v", item.PhotoID, err)
-		return
-	}
+	var infoErr error
+	var exifData *flickr.ExifData
+	var exifErr error
 
 	if includeExif {
-		if exifData, err := d.Client.GetExif(ctx, item.PhotoID); err != nil {
-			log.Printf("download %s: writeSidecars GetExif failed: %v", item.PhotoID, err)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			exifData, exifErr = d.Client.GetExif(ctx, item.PhotoID)
+		})
+		infoErr = d.Client.Call(ctx, "flickr.photos.getInfo", params, &info)
+		wg.Wait()
+	} else {
+		infoErr = d.Client.Call(ctx, "flickr.photos.getInfo", params, &info)
+	}
+
+	if infoErr != nil {
+		log.Printf("download %s: writeSidecars getInfo failed: %v", item.PhotoID, infoErr)
+		return
+	}
+	if includeExif {
+		if exifErr != nil {
+			log.Printf("download %s: writeSidecars GetExif failed: %v", item.PhotoID, exifErr)
 		} else {
 			info["exif"] = exifData
 		}

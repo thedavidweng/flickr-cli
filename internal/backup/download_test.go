@@ -83,6 +83,36 @@ func TestDownloadByIDsSkipExisting(t *testing.T) {
 	}
 }
 
+func TestPlanToItemsInlineURLsAndMetadata(t *testing.T) {
+	plan := &BackupPlan{Items: []BackupItem{{
+		PhotoID:        "p1",
+		Title:          "Photo",
+		Media:          "photo",
+		OriginalFormat: "jpg",
+		URLO:           "https://example.test/original.jpg",
+		URLK:           "https://example.test/k.jpg",
+	}}}
+	opts := &BackupPlanOptions{Mode: BackupUser, Dest: t.TempDir(), Size: "original", Metadata: "both"}
+
+	items := planToItems(plan, opts)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(items))
+	}
+	item := items[0]
+	if item.URLO != "https://example.test/original.jpg" {
+		t.Errorf("URLO = %q", item.URLO)
+	}
+	if item.URLK != "https://example.test/k.jpg" {
+		t.Errorf("URLK = %q", item.URLK)
+	}
+	if item.MetadataPathJSON != item.FilePath+".json" {
+		t.Errorf("MetadataPathJSON = %q", item.MetadataPathJSON)
+	}
+	if item.MetadataPathYAML != item.FilePath+".yaml" {
+		t.Errorf("MetadataPathYAML = %q", item.MetadataPathYAML)
+	}
+}
+
 func TestDownloadByPlanEmpty(t *testing.T) {
 	fake := testutil.NewFakeFlickr(t)
 

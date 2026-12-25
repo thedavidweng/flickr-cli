@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/thedavidweng/flickr-cli/internal/flickr"
 )
@@ -60,10 +61,8 @@ func BuildPlan(ctx context.Context, client flickr.FlickrAPI, opts *BackupPlanOpt
 	switch opts.Mode {
 	case BackupAlbums:
 		return buildAlbumPlan(ctx, client, opts, plan)
-	case BackupUser:
+	case BackupUser, BackupIDDirs:
 		return buildUserPlan(ctx, client, opts, plan)
-	case BackupIDDirs:
-		return buildIDDirsPlan(ctx, client, opts, plan)
 	default:
 		return nil, fmt.Errorf("unsupported backup mode: %s", opts.Mode)
 	}
@@ -118,12 +117,33 @@ func buildAlbumPlan(ctx context.Context, client flickr.FlickrAPI, opts *BackupPl
 		page++
 	}
 
-	for _, album := range albums {
-		photos, err := getAlbumPhotos(ctx, client, album.id, album.title)
-		if err != nil {
-			return nil, fmt.Errorf("listing photos in album %q: %w", album.title, err)
+	type albumPhotosResult struct {
+		photos []BackupItem
+		err    error
+	}
+	results := make([]albumPhotosResult, len(albums))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for range min(len(albums), 8) {
+		wg.Go(func() {
+			for index := range jobs {
+				album := albums[index]
+				photos, err := getAlbumPhotos(ctx, client, album.id, album.title)
+				results[index] = albumPhotosResult{photos: photos, err: err}
+			}
+		})
+	}
+	for index := range albums {
+		jobs <- index
+	}
+	close(jobs)
+	wg.Wait()
+
+	for index, album := range albums {
+		if results[index].err != nil {
+			return nil, fmt.Errorf("listing photos in album %q: %w", album.title, results[index].err)
 		}
-		plan.Items = append(plan.Items, photos...)
+		plan.Items = append(plan.Items, results[index].photos...)
 	}
 
 	return plan, nil
@@ -204,10 +224,6 @@ func buildUserPlan(ctx context.Context, client flickr.FlickrAPI, opts *BackupPla
 	}
 
 	return plan, nil
-}
-
-func buildIDDirsPlan(ctx context.Context, client flickr.FlickrAPI, opts *BackupPlanOptions, plan *BackupPlan) (*BackupPlan, error) {
-	return buildUserPlan(ctx, client, opts, plan)
 }
 
 func matchAlbumTitle(albumTitle, pattern string) bool {
