@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 
 	"github.com/thedavidweng/flickr-cli/internal/flickr"
 )
@@ -18,13 +19,14 @@ type Tagger struct {
 
 // AddOptions configures a checksum add operation.
 type AddOptions struct {
-	HashAlgo string
-	UserID   string
-	Force    bool
-	TmpDir   string
-	Page     int
-	PerPage  int
-	DryRun   bool
+	HashAlgo    string
+	UserID      string
+	Force       bool
+	TmpDir      string
+	Page        int
+	PerPage     int
+	DryRun      bool
+	Concurrency int
 }
 
 // AddDetail is the per-photo result of an add operation.
@@ -77,72 +79,40 @@ func (t *Tagger) Add(ctx context.Context, opts *AddOptions) (*AddResult, error) 
 		Details: []AddDetail{},
 	}
 
-	for _, photo := range listResult.Photos.Photo {
-		if !opts.Force {
-			hasTag, err := photoHasChecksum(ctx, t.API, photo.ID, opts.HashAlgo)
-			if err == nil && hasTag {
-				result.Skipped++
-				result.Details = append(result.Details, AddDetail{
-					PhotoID: photo.ID,
-					Status:  "skipped",
-					Reason:  "checksum tag already exists",
-				})
-				continue
+	photos := listResult.Photos.Photo
+	details := make([]AddDetail, len(photos))
+	workers := opts.Concurrency
+	if workers <= 0 {
+		workers = 4
+	}
+	workers = min(workers, len(photos))
+
+	jobs := make(chan int, len(photos))
+	for i := range photos {
+		jobs <- i
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range jobs {
+				details[i] = t.addPhoto(ctx, opts, photos[i].ID)
 			}
-		}
-
-		if opts.DryRun {
-			result.Details = append(result.Details, AddDetail{
-				PhotoID: photo.ID,
-				Status:  "would_add",
-			})
-			continue
-		}
-
-		sourceURL, err := originalSourceURL(ctx, t.API, photo.ID)
-		if err != nil {
-			result.Failed++
-			result.Details = append(result.Details, AddDetail{
-				PhotoID: photo.ID,
-				Status:  "failed",
-				Error:   fmt.Sprintf("getSizes: %v", err),
-			})
-			continue
-		}
-
-		hash, dlErr := downloadAndHash(ctx, t.HTTP, sourceURL, opts.HashAlgo)
-
-		if dlErr != nil {
-			result.Failed++
-			result.Details = append(result.Details, AddDetail{
-				PhotoID: photo.ID,
-				Status:  "failed",
-				Error:   fmt.Sprintf("checksum: %v", dlErr),
-			})
-			continue
-		}
-
-		machineTag := FormatMachineTag(opts.HashAlgo, hash)
-		tagParams := map[string]string{
-			"photo_id": photo.ID,
-			"tags":     machineTag,
-		}
-		if err := t.API.Call(ctx, "flickr.photos.addTags", tagParams, nil); err != nil {
-			result.Failed++
-			result.Details = append(result.Details, AddDetail{
-				PhotoID: photo.ID,
-				Status:  "failed",
-				Error:   fmt.Sprintf("addTags: %v", err),
-			})
-			continue
-		}
-
-		result.Added++
-		result.Details = append(result.Details, AddDetail{
-			PhotoID: photo.ID,
-			Tag:     machineTag,
-			Status:  "added",
 		})
+	}
+	wg.Wait()
+
+	result.Details = details
+	for _, detail := range details {
+		switch detail.Status {
+		case "added":
+			result.Added++
+		case "skipped":
+			result.Skipped++
+		case "failed":
+			result.Failed++
+		}
 	}
 
 	if opts.DryRun {
@@ -150,6 +120,63 @@ func (t *Tagger) Add(ctx context.Context, opts *AddOptions) (*AddResult, error) 
 	}
 
 	return result, nil
+}
+
+func (t *Tagger) addPhoto(ctx context.Context, opts *AddOptions, photoID string) AddDetail {
+	if !opts.Force {
+		hasTag, err := photoHasChecksum(ctx, t.API, photoID, opts.HashAlgo)
+		if err == nil && hasTag {
+			return AddDetail{
+				PhotoID: photoID,
+				Status:  "skipped",
+				Reason:  "checksum tag already exists",
+			}
+		}
+	}
+
+	if opts.DryRun {
+		return AddDetail{
+			PhotoID: photoID,
+			Status:  "would_add",
+		}
+	}
+
+	sourceURL, err := originalSourceURL(ctx, t.API, photoID)
+	if err != nil {
+		return AddDetail{
+			PhotoID: photoID,
+			Status:  "failed",
+			Error:   fmt.Sprintf("getSizes: %v", err),
+		}
+	}
+
+	hash, dlErr := downloadAndHash(ctx, t.HTTP, sourceURL, opts.HashAlgo)
+	if dlErr != nil {
+		return AddDetail{
+			PhotoID: photoID,
+			Status:  "failed",
+			Error:   fmt.Sprintf("checksum: %v", dlErr),
+		}
+	}
+
+	machineTag := FormatMachineTag(opts.HashAlgo, hash)
+	tagParams := map[string]string{
+		"photo_id": photoID,
+		"tags":     machineTag,
+	}
+	if err := t.API.Call(ctx, "flickr.photos.addTags", tagParams, nil); err != nil {
+		return AddDetail{
+			PhotoID: photoID,
+			Status:  "failed",
+			Error:   fmt.Sprintf("addTags: %v", err),
+		}
+	}
+
+	return AddDetail{
+		PhotoID: photoID,
+		Tag:     machineTag,
+		Status:  "added",
+	}
 }
 
 // Verifier downloads photos and checks their checksums against stored machine tags.
@@ -160,9 +187,10 @@ type Verifier struct {
 
 // VerifyOptions configures a checksum verify operation.
 type VerifyOptions struct {
-	TmpDir  string
-	Page    int
-	PerPage int
+	TmpDir      string
+	Page        int
+	PerPage     int
+	Concurrency int
 }
 
 // VerifyReport is the aggregate result of a verify operation.
@@ -193,13 +221,33 @@ func (v *Verifier) Verify(ctx context.Context, opts VerifyOptions) (*VerifyRepor
 		return nil, err
 	}
 
+	photos := searchResult.Photos.Photo
 	report := &VerifyReport{
-		Results: []PhotoVerifyResult{},
+		Results: make([]PhotoVerifyResult, len(photos)),
 	}
+	workers := opts.Concurrency
+	if workers <= 0 {
+		workers = 4
+	}
+	workers = min(workers, len(photos))
 
-	for _, photo := range searchResult.Photos.Photo {
-		pr := verifyPhoto(ctx, v.API, v.HTTP, photo.ID)
-		report.Results = append(report.Results, pr)
+	jobs := make(chan int, len(photos))
+	for i := range photos {
+		jobs <- i
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range jobs {
+				report.Results[i] = verifyPhoto(ctx, v.API, v.HTTP, photos[i].ID)
+			}
+		})
+	}
+	wg.Wait()
+
+	for _, pr := range report.Results {
 		switch pr.Status {
 		case VerifyValid:
 			report.Summary.Valid++

@@ -11,16 +11,22 @@ func Tags(image *ImageInfo) []string {
 
 // Albums builds the album list for an image.
 func Albums(image *ImageInfo, categories []Category, prefix, importAlbum string) []string {
-	var albums []string
+	return albumsFromMap(image, buildCategoryMap(categories), prefix, importAlbum)
+}
+
+func buildCategoryMap(categories []Category) map[string]string {
+	catMap := make(map[string]string, len(categories))
+	for _, cat := range categories {
+		catMap[cat.ID] = cat.Name
+	}
+	return catMap
+}
+
+func albumsFromMap(image *ImageInfo, catMap map[string]string, prefix, importAlbum string) []string {
+	albums := make([]string, 0, len(image.Categories)+1)
 
 	if importAlbum != "" {
 		albums = append(albums, importAlbum)
-	}
-
-	// Build category ID to name map
-	catMap := make(map[string]string)
-	for _, cat := range categories {
-		catMap[cat.ID] = cat.Name
 	}
 
 	for _, cat := range image.Categories {

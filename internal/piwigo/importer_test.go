@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/thedavidweng/flickr-cli/internal/flickr"
 	"github.com/thedavidweng/flickr-cli/internal/output"
@@ -280,6 +281,76 @@ func TestImportDedupeSkip(t *testing.T) {
 	}
 	if summary.Succeeded != 1 {
 		t.Errorf("Succeeded = %d, want 1", summary.Succeeded)
+	}
+}
+
+func TestPlanDedupeBatchesChecksums(t *testing.T) {
+	ts := &testServer{
+		loginOK: true,
+		categories: []Category{
+			{ID: "cat1", Name: "Album1", NbImages: 2},
+		},
+		images: map[string][]ImageInfo{
+			"cat1": {
+				{ID: "img1", File: "dup.jpg", Name: "Dup", MD5Sum: "already_here"},
+				{ID: "img2", File: "new.jpg", Name: "New", MD5Sum: "not_here"},
+			},
+		},
+		existingMD5: map[string]bool{"already_here": true},
+	}
+	var existsCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.URL.Path == "/ws.php" && r.FormValue("method") == "pwg.images.exist" {
+			existsCalls.Add(1)
+		}
+		ts.handler().ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	imp := &Importer{Events: silentEvents(), Flickr: newMockFlickr()}
+	plan, err := imp.Plan(context.Background(), &ImportOptions{
+		URL:    srv.URL,
+		Dedupe: "checksum",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plan.PlannedPhotos != 1 {
+		t.Errorf("PlannedPhotos = %d, want 1", plan.PlannedPhotos)
+	}
+	if plan.Skipped != 1 {
+		t.Errorf("Skipped = %d, want 1", plan.Skipped)
+	}
+	if existsCalls.Load() != 1 {
+		t.Errorf("ImageExists calls = %d, want 1", existsCalls.Load())
+	}
+}
+
+func TestPlanLimit(t *testing.T) {
+	ts := &testServer{
+		loginOK: true,
+		categories: []Category{
+			{ID: "cat1", Name: "Big", NbImages: 3},
+		},
+		images: map[string][]ImageInfo{
+			"cat1": {
+				{ID: "img1", File: "a.jpg", Name: "A"},
+				{ID: "img2", File: "b.jpg", Name: "B"},
+				{ID: "img3", File: "c.jpg", Name: "C"},
+			},
+		},
+	}
+	srv := httptest.NewServer(ts.handler())
+	defer srv.Close()
+
+	imp := &Importer{Events: silentEvents(), Flickr: newMockFlickr()}
+	plan, err := imp.Plan(context.Background(), &ImportOptions{URL: srv.URL, Limit: 2})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plan.PlannedPhotos != 2 {
+		t.Errorf("PlannedPhotos = %d, want 2", plan.PlannedPhotos)
 	}
 }
 
@@ -585,5 +656,105 @@ func TestDownloadToTempInvalidURL(t *testing.T) {
 	_, err := downloadToTemp(context.Background(), "http://invalid.\x00host/photo.jpg")
 	if err == nil {
 		t.Fatal("expected error for invalid URL, got nil")
+	}
+}
+
+type benchmarkDedupeServer struct {
+	server *httptest.Server
+	images []ImageInfo
+	rpcs   atomic.Int32
+}
+
+func newBenchmarkDedupeServer(b *testing.B, count int) *benchmarkDedupeServer {
+	b.Helper()
+	benchServer := &benchmarkDedupeServer{images: make([]ImageInfo, 0, count)}
+	for i := 0; i < count; i++ {
+		benchServer.images = append(benchServer.images, ImageInfo{
+			ID:     fmt.Sprintf("image-%03d", i),
+			File:   fmt.Sprintf("image-%03d.jpg", i),
+			Name:   fmt.Sprintf("Image %03d", i),
+			MD5Sum: fmt.Sprintf("md5-%03d", i),
+			Categories: []struct {
+				ID string `json:"id"`
+			}{{ID: "bench-category"}},
+		})
+	}
+
+	benchServer.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.FormValue("method") {
+		case "pwg.session.login":
+			_, _ = fmt.Fprint(w, `{"stat":"ok","result":{"token":"tok123"}}`)
+		case "pwg.categories.getList":
+			_, _ = fmt.Fprintf(w, `{"stat":"ok","result":[{"id":"bench-category","name":"Bench","id_uppercat":null,"nb_images":%d}]}`, count)
+		case "pwg.categories.getImages":
+			data, _ := json.Marshal(benchServer.images)
+			_, _ = fmt.Fprintf(w, `{"stat":"ok","result":%s,"paging":{"total_pages":1}}`, data)
+		case "pwg.images.exist":
+			benchServer.rpcs.Add(1)
+			time.Sleep(time.Millisecond)
+			results := make(map[string]bool)
+			for md5 := range strings.SplitSeq(r.FormValue("md5sum_list"), ",") {
+				if md5 != "" {
+					results[md5] = false
+				}
+			}
+			data, _ := json.Marshal(results)
+			_, _ = fmt.Fprintf(w, `{"stat":"ok","result":%s}`, data)
+		default:
+			_, _ = fmt.Fprint(w, `{"stat":"fail","message":"unknown method"}`)
+		}
+	}))
+	b.Cleanup(benchServer.server.Close)
+	return benchServer
+}
+
+func BenchmarkPlanDedupe(b *testing.B) {
+	benchServer := newBenchmarkDedupeServer(b, 100)
+	importer := &Importer{Events: silentEvents(), Flickr: newMockFlickr()}
+	opts := &ImportOptions{URL: benchServer.server.URL, Dedupe: "checksum"}
+	ctx := context.Background()
+
+	b.ResetTimer()
+	for b.Loop() {
+		benchServer.rpcs.Store(0)
+		plan, err := importer.Plan(ctx, opts)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if plan.PlannedPhotos != 100 {
+			b.Fatalf("PlannedPhotos = %d, want 100", plan.PlannedPhotos)
+		}
+	}
+	b.ReportMetric(float64(benchServer.rpcs.Load()), "rpcs/op")
+}
+
+func BenchmarkAlbumsMap(b *testing.B) {
+	categories := make([]Category, 100)
+	images := make([]*ImageInfo, 100)
+	for i := range categories {
+		id := fmt.Sprintf("category-%03d", i)
+		categories[i] = Category{ID: id, Name: fmt.Sprintf("Category %03d", i), NbImages: 100}
+	}
+	for i := range images {
+		image := &ImageInfo{}
+		for j := range categories {
+			image.Categories = append(image.Categories, struct {
+				ID string `json:"id"`
+			}{ID: categories[j].ID})
+		}
+		images[i] = image
+	}
+
+	b.ResetTimer()
+	for b.Loop() {
+		catMap := buildCategoryMap(categories)
+		for _, image := range images {
+			albums := albumsFromMap(image, catMap, "", "")
+			if len(albums) != 100 {
+				b.Fatalf("albums = %d, want 100", len(albums))
+			}
+		}
 	}
 }
