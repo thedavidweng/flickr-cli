@@ -1,7 +1,11 @@
 package flickr
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -89,6 +93,89 @@ func TestCallDecodesResponse(t *testing.T) {
 	}
 	if result["name"] != "test" {
 		t.Errorf("expected name=test, got %s", result["name"])
+	}
+}
+
+func TestCallRawInvalidJSON(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"stat":"ok",`))
+	}))
+	defer server.Close()
+
+	client := &Client{
+		APIKey:    "test-key",
+		HTTP:      server.Client(),
+		Endpoints: Endpoints{REST: server.URL + "/"},
+	}
+
+	if _, err := client.CallRaw(context.Background(), "flickr.test.echo", nil); err == nil {
+		t.Fatal("expected invalid JSON error")
+	}
+}
+
+func TestCallInvalidJSON(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"stat":"ok",`))
+	}))
+	defer server.Close()
+
+	client := &Client{
+		APIKey:    "test-key",
+		HTTP:      server.Client(),
+		Endpoints: Endpoints{REST: server.URL + "/"},
+	}
+
+	var result map[string]any
+	if err := client.Call(context.Background(), "flickr.test.echo", nil, &result); err == nil {
+		t.Fatal("expected invalid JSON error")
+	}
+}
+
+func TestCallFailResponseWhitespace(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{ "stat" : "fail", "code" : 112, "message" : "Missing" }`))
+	}))
+	defer server.Close()
+
+	client := &Client{
+		APIKey:    "test-key",
+		HTTP:      server.Client(),
+		Endpoints: Endpoints{REST: server.URL + "/"},
+	}
+
+	var result map[string]any
+	err := client.Call(context.Background(), "flickr.test.fail", nil, &result)
+	var flickrErr *FlickrError
+	if !errors.As(err, &flickrErr) {
+		t.Fatalf("expected FlickrError, got %v", err)
+	}
+	if flickrErr.Code != 112 {
+		t.Errorf("expected code 112, got %d", flickrErr.Code)
+	}
+}
+
+func TestCallSuccessContainingFailString(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"stat":"ok","title":"not a fail state"}`))
+	}))
+	defer server.Close()
+
+	client := &Client{
+		APIKey:    "test-key",
+		HTTP:      server.Client(),
+		Endpoints: Endpoints{REST: server.URL + "/"},
+	}
+
+	var result map[string]string
+	if err := client.Call(context.Background(), "flickr.test.echo", nil, &result); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result["title"] != "not a fail state" {
+		t.Errorf("unexpected title %q", result["title"])
 	}
 }
 
@@ -231,5 +318,97 @@ func TestRESTSignsAuthenticatedCall(t *testing.T) {
 	// Verify oauth_signature is present in the header
 	if !strings.Contains(capturedAuth, "oauth_signature") {
 		t.Errorf("expected Authorization header to contain 'oauth_signature', got %q", capturedAuth)
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func BenchmarkCallLargePage(b *testing.B) {
+	const photoCount = 500
+	var response struct {
+		Stat   string `json:"stat"`
+		Photos struct {
+			Photo   []PhotoListItem `json:"photo"`
+			Page    int             `json:"page"`
+			Pages   int             `json:"pages"`
+			PerPage int             `json:"perpage"`
+			Total   int             `json:"total"`
+		} `json:"photos"`
+	}
+	response.Stat = "ok"
+	response.Photos.Page = 1
+	response.Photos.Pages = 1
+	response.Photos.PerPage = photoCount
+	response.Photos.Total = photoCount
+	response.Photos.Photo = make([]PhotoListItem, photoCount)
+	for i := range response.Photos.Photo {
+		response.Photos.Photo[i] = PhotoListItem{
+			ID:             "photo-50000000000",
+			Title:          "benchmark photo title",
+			Owner:          "12345678@N00",
+			Tags:           "benchmark performance flickr largepage",
+			Description:    "benchmark photo description",
+			DateUpload:     "1767225600",
+			Views:          "1234",
+			Media:          "photo",
+			PathAlias:      "benchmarkuser",
+			OwnerName:      "benchmarkuser",
+			License:        "0",
+			DateTaken:      "2026-01-01 12:00:00",
+			Latitude:       37.7749,
+			Longitude:      -122.4194,
+			Accuracy:       "16",
+			Privacy:        "public",
+			MachineTags:    "benchmark:performance=true",
+			OriginalFormat: "jpg",
+			HeightO:        3000,
+			WidthO:         4000,
+			HeightK:        1536,
+			WidthK:         2048,
+			HeightL:        768,
+			WidthL:         1024,
+			HeightM:        375,
+			WidthM:         500,
+			HeightS:        180,
+			WidthS:         240,
+			URLO:           "https://live.staticflickr.com/65535/50000000000_abcdef1234_o.jpg",
+			URLK:           "https://live.staticflickr.com/65535/50000000000_abcdef1234_k.jpg",
+			URLL:           "https://live.staticflickr.com/65535/50000000000_abcdef1234_b.jpg",
+			URLM:           "https://live.staticflickr.com/65535/50000000000_abcdef1234_c.jpg",
+			URLS:           "https://live.staticflickr.com/65535/50000000000_abcdef1234_m.jpg",
+			Secret:         "abcdef1234",
+			Server:         "65535",
+			Farm:           66,
+		}
+	}
+	payload, err := json.Marshal(response)
+	if err != nil {
+		b.Fatalf("marshaling payload: %v", err)
+	}
+
+	client := &Client{
+		APIKey: "test-key",
+		HTTP: &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				Status:     "200 OK",
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(bytes.NewReader(payload)),
+				Request:    req,
+			}, nil
+		})},
+		Endpoints: Endpoints{REST: "https://api.example.test/services/rest/"},
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		var result PhotoSearchResponse
+		if err := client.Call(context.Background(), "flickr.photos.search", nil, &result); err != nil {
+			b.Fatalf("Call: %v", err)
+		}
 	}
 }

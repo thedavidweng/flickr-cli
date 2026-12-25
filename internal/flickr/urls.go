@@ -2,8 +2,6 @@ package flickr
 
 import (
 	"context"
-	"net/url"
-	"path"
 	"strings"
 )
 
@@ -61,15 +59,41 @@ func (c *Client) GetVideoStreams(ctx context.Context, photoID string) ([]VideoSt
 // original format, defaulting to jpg for photos and mp4 for videos.
 func DeriveExtension(sourceURL, media, originalFormat string) string {
 	if sourceURL != "" {
-		if u, err := url.Parse(sourceURL); err == nil {
-			ext := strings.TrimPrefix(strings.ToLower(path.Ext(u.Path)), ".")
-			if ext != "" && len(ext) <= 5 {
-				switch ext {
-				case "jpeg":
-					return "jpg"
-				default:
-					return ext
+		end := len(sourceURL)
+		if i := strings.IndexByte(sourceURL, '?'); i >= 0 {
+			end = i
+		}
+		if i := strings.IndexByte(sourceURL, '#'); i >= 0 && i < end {
+			end = i
+		}
+
+		dot := -1
+		for i := end - 1; i >= 0 && dot < 0; i-- {
+			if sourceURL[i] == '/' {
+				break
+			}
+			if sourceURL[i] == '.' {
+				dot = i
+			}
+		}
+
+		if dot >= 0 && dot+1 < end {
+			ext := sourceURL[dot+1 : end]
+			if len(ext) <= 5 {
+				upper := false
+				for i := 0; i < len(ext); i++ {
+					if ext[i] >= 'A' && ext[i] <= 'Z' {
+						upper = true
+						break
+					}
 				}
+				if upper {
+					ext = strings.ToLower(ext)
+				}
+				if ext == "jpeg" {
+					return "jpg"
+				}
+				return ext
 			}
 		}
 	}

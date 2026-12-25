@@ -6,7 +6,25 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestNewClientTransportPooling(t *testing.T) {
+	client := NewClient("key", "secret", "", "")
+	transport, ok := client.HTTP.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", client.HTTP.Transport)
+	}
+	if transport.MaxIdleConns != 64 {
+		t.Errorf("expected MaxIdleConns 64, got %d", transport.MaxIdleConns)
+	}
+	if transport.MaxIdleConnsPerHost != 16 {
+		t.Errorf("expected MaxIdleConnsPerHost 16, got %d", transport.MaxIdleConnsPerHost)
+	}
+	if transport.IdleConnTimeout != 90*time.Second {
+		t.Errorf("expected IdleConnTimeout 90s, got %s", transport.IdleConnTimeout)
+	}
+}
 
 func TestAuthorizationURL(t *testing.T) {
 	client := NewClient("key", "secret", "", "")

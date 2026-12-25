@@ -1,11 +1,11 @@
 package flickr
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,15 +15,49 @@ import (
 
 // flickrResponse is the common wrapper for Flickr REST responses.
 type flickrResponse struct {
-	Stat    string          `json:"stat"`
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Raw     json.RawMessage `json:"-"`
+	Stat    string `json:"stat"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
 }
+
+var flickrFailMarker = []byte(`"fail"`)
 
 // CallRaw makes a REST API call and returns the raw JSON response.
 // It retries on HTTP 5xx status codes up to c.Retries times with exponential backoff.
 func (c *Client) CallRaw(ctx context.Context, method string, params map[string]string) (json.RawMessage, error) {
+	var raw json.RawMessage
+	err := c.callWithRetry(ctx, method, params, func(body []byte) error {
+		if !json.Valid(body) {
+			var v any
+			if err := json.Unmarshal(body, &v); err != nil {
+				return fmt.Errorf("parsing response: %w", err)
+			}
+			return fmt.Errorf("parsing response: invalid JSON")
+		}
+		if bytes.Contains(body, flickrFailMarker) {
+			var fr flickrResponse
+			if err := json.Unmarshal(body, &fr); err != nil {
+				return fmt.Errorf("parsing response: %w", err)
+			}
+			if fr.Stat == "fail" {
+				return &FlickrError{
+					Method: method,
+					Code:   fr.Code,
+					Msg:    fr.Message,
+					Stat:   fr.Stat,
+				}
+			}
+		}
+		raw = json.RawMessage(body)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func (c *Client) callWithRetry(ctx context.Context, method string, params map[string]string, process func([]byte) error) error {
 	maxAttempts := 1 + c.Retries
 
 	var lastErr error
@@ -32,27 +66,26 @@ func (c *Client) CallRaw(ctx context.Context, method string, params map[string]s
 			backoff := time.Duration(1<<uint(attempt-1)) * 100 * time.Millisecond
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return ctx.Err()
 			case <-time.After(backoff):
 			}
 		}
 
-		raw, err, retry := c.callRawOnce(ctx, method, params)
+		body, err, retry := c.callRawOnce(ctx, method, params)
 		if err == nil {
-			return raw, nil
+			return process(body)
 		}
 		lastErr = err
 		if !retry {
-			return nil, err
+			return err
 		}
 	}
-	return nil, lastErr
+	return lastErr
 }
 
 // callRawOnce performs a single REST API call attempt.
 // It returns (raw, nil, false) on success, or (nil, err, true) if the error is retryable.
 func (c *Client) callRawOnce(ctx context.Context, method string, params map[string]string) (json.RawMessage, error, bool) {
-	// Enforce proactive rate limiting
 	if err := c.waitForRateLimit(ctx); err != nil {
 		return nil, err, false
 	}
@@ -72,12 +105,8 @@ func (c *Client) callRawOnce(ctx context.Context, method string, params map[stri
 	)
 
 	if c.IsAuthenticated() {
-		// Authenticated call: POST with OAuth signature
-		sigParams := make(map[string][]string)
-		maps.Copy(sigParams, form)
-
 		signer := c.Signer()
-		oauthParams, signErr := signer.Sign("POST", c.Endpoints.REST, sigParams)
+		oauthParams, signErr := signer.Sign("POST", c.Endpoints.REST, form)
 		if signErr != nil {
 			return nil, fmt.Errorf("signing request: %w", signErr), false
 		}
@@ -89,7 +118,6 @@ func (c *Client) callRawOnce(ctx context.Context, method string, params map[stri
 		req.Header.Set("Authorization", AuthorizationHeader(oauthParams))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	} else {
-		// Unauthenticated call: GET with query params
 		reqURL := c.Endpoints.REST + "?" + form.Encode()
 		req, err = http.NewRequestWithContext(ctx, "GET", reqURL, http.NoBody)
 		if err != nil {
@@ -134,34 +162,32 @@ func (c *Client) callRawOnce(ctx context.Context, method string, params map[stri
 		return nil, flickrErr, retryable
 	}
 
-	var fr flickrResponse
-	if err := json.Unmarshal(body, &fr); err != nil {
-		return nil, fmt.Errorf("parsing response: %w", err), false
-	}
-	if fr.Stat == "fail" {
-		return nil, &FlickrError{
-			Method: method,
-			Code:   fr.Code,
-			Msg:    fr.Message,
-			Stat:   fr.Stat,
-		}, false
-	}
-
 	return body, nil, false
 }
 
 // Call makes a REST API call and decodes the response into out.
 func (c *Client) Call(ctx context.Context, method string, params map[string]string, out any) error {
-	raw, err := c.CallRaw(ctx, method, params)
-	if err != nil {
+	if out == nil {
+		_, err := c.CallRaw(ctx, method, params)
 		return err
 	}
-	if out != nil {
-		if err := json.Unmarshal(raw, out); err != nil {
+	return c.callWithRetry(ctx, method, params, func(body []byte) error {
+		if bytes.Contains(body, flickrFailMarker) {
+			var fr flickrResponse
+			if err := json.Unmarshal(body, &fr); err == nil && fr.Stat == "fail" {
+				return &FlickrError{
+					Method: method,
+					Code:   fr.Code,
+					Msg:    fr.Message,
+					Stat:   fr.Stat,
+				}
+			}
+		}
+		if err := json.Unmarshal(body, out); err != nil {
 			return fmt.Errorf("decoding response for %s: %w", method, err)
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // TestLogin tests if the current credentials are valid.
