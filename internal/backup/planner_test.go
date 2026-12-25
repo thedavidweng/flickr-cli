@@ -2,9 +2,14 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/thedavidweng/flickr-cli/internal/flickr"
 )
@@ -236,6 +241,72 @@ func TestBuildPlanAlbumsPagination(t *testing.T) {
 	}
 }
 
+func TestBuildPlanAlbumsParallelPreservesOrder(t *testing.T) {
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.FormValue("method") {
+		case "flickr.photosets.getList":
+			_, _ = w.Write([]byte(`{"stat":"ok","photosets":{"photoset":[
+				{"id":"a1","title":{"_content":"Album 1"},"photos":1},
+				{"id":"a2","title":{"_content":"Album 2"},"photos":1},
+				{"id":"a3","title":{"_content":"Album 3"},"photos":1},
+				{"id":"a4","title":{"_content":"Album 4"},"photos":1},
+				{"id":"a5","title":{"_content":"Album 5"},"photos":1},
+				{"id":"a6","title":{"_content":"Album 6"},"photos":1},
+				{"id":"a7","title":{"_content":"Album 7"},"photos":1},
+				{"id":"a8","title":{"_content":"Album 8"},"photos":1}
+			],"page":1,"pages":1,"perpage":500,"total":8}}`))
+		case "flickr.photosets.getPhotos":
+			current := active.Add(1)
+			for {
+				old := maxActive.Load()
+				if current <= old || maxActive.CompareAndSwap(old, current) {
+					break
+				}
+			}
+			albumID := r.FormValue("photoset_id")
+			if albumID == "a1" {
+				time.Sleep(50 * time.Millisecond)
+			} else {
+				time.Sleep(25 * time.Millisecond)
+			}
+			active.Add(-1)
+			_, _ = fmt.Fprintf(w, `{"stat":"ok","photoset":{"id":%q,"photo":[{"id":%q,"title":"Photo"}],"page":1,"pages":1,"perpage":500,"total":1}}`, albumID, albumID+"-photo")
+		default:
+			_, _ = w.Write([]byte(`{"stat":"ok"}`))
+		}
+	}))
+	defer server.Close()
+
+	client := &flickr.Client{
+		APIKey:    "test-key",
+		HTTP:      server.Client(),
+		Endpoints: flickr.Endpoints{REST: server.URL + "/"},
+	}
+	opts := BackupPlanOptions{Mode: BackupAlbums, All: true, Size: "original"}
+
+	plan, err := BuildPlan(context.Background(), client, &opts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(plan.Items) != 8 {
+		t.Fatalf("expected 8 items, got %d", len(plan.Items))
+	}
+	for i, item := range plan.Items {
+		want := fmt.Sprintf("a%d-photo", i+1)
+		if item.PhotoID != want {
+			t.Errorf("item %d PhotoID = %q, want %q", i, item.PhotoID, want)
+		}
+	}
+	if peak := maxActive.Load(); peak < 2 {
+		t.Errorf("expected parallel album photo requests, peak %d", peak)
+	} else if peak > 8 {
+		t.Errorf("expected at most 8 album photo workers, peak %d", peak)
+	}
+}
+
 func TestBuildPlanUserPagination(t *testing.T) {
 	callCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -270,6 +341,40 @@ func TestBuildPlanUserPagination(t *testing.T) {
 	}
 	if callCount != 2 {
 		t.Errorf("expected 2 API calls (one per page), got %d", callCount)
+	}
+}
+
+func BenchmarkBuildAlbumPlan(b *testing.B) {
+	var albumList strings.Builder
+	albumList.WriteString(`{"photosets":{"photoset":[`)
+	for i := range 16 {
+		if i > 0 {
+			albumList.WriteByte(',')
+		}
+		fmt.Fprintf(&albumList, `{"id":"album-%02d","title":{"_content":"Album %02d"},"photos":1}`, i, i)
+	}
+	albumList.WriteString(`],"page":1,"pages":1,"perpage":500,"total":16}}`)
+	albumListJSON := albumList.String()
+
+	mock := &mockFlickrAPI{callHandler: func(method string, params map[string]string) (json.RawMessage, error) {
+		switch method {
+		case "flickr.photosets.getList":
+			return json.RawMessage(albumListJSON), nil
+		case "flickr.photosets.getPhotos":
+			time.Sleep(2 * time.Millisecond)
+			albumID := params["photoset_id"]
+			return json.RawMessage(fmt.Sprintf(`{"photoset":{"id":%q,"photo":[{"id":%q,"title":"Photo"}],"page":1,"pages":1,"perpage":500,"total":1}}`, albumID, albumID+"-photo")), nil
+		default:
+			return nil, nil
+		}
+	}}
+	opts := BackupPlanOptions{Mode: BackupAlbums, All: true, Size: "original"}
+
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := BuildPlan(context.Background(), mock, &opts); err != nil {
+			b.Fatalf("unexpected error: %v", err)
+		}
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 type mockFlickrAPI struct {
 	sizes        []flickr.Size
 	sizesErr     error
+	sizesCalls   atomic.Int32
 	videoStreams []flickr.VideoStream
 	videoErr     error
 	exifData     *flickr.ExifData
@@ -57,6 +58,7 @@ func (m *mockFlickrAPI) TestLogin(_ context.Context) (*flickr.LoginInfo, error) 
 }
 func (m *mockFlickrAPI) TestEcho(_ context.Context) error { return nil }
 func (m *mockFlickrAPI) GetSizes(_ context.Context, _ string) ([]flickr.Size, error) {
+	m.sizesCalls.Add(1)
 	return m.sizes, m.sizesErr
 }
 
@@ -131,6 +133,93 @@ func TestDownload(t *testing.T) {
 	// Verify file was created
 	if _, err := os.Stat(filePath); err != nil {
 		t.Error("downloaded file should exist")
+	}
+}
+
+func TestDownloadInlineURLsSkipGetSizes(t *testing.T) {
+	tests := []struct {
+		name     string
+		size     string
+		urlField func(*DownloadItem, string)
+	}{
+		{name: "original", size: "original", urlField: func(item *DownloadItem, url string) { item.URLO = url }},
+		{name: "original code", size: "o", urlField: func(item *DownloadItem, url string) { item.URLO = url }},
+		{name: "k code", size: "k", urlField: func(item *DownloadItem, url string) { item.URLK = url }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			photoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("inline-photo-data"))
+			}))
+			defer photoServer.Close()
+
+			mock := &mockFlickrAPI{}
+			filePath := filepath.Join(t.TempDir(), "photo.jpg")
+			item := DownloadItem{PhotoID: "p-inline", FilePath: filePath, SizeLabel: tt.size, Media: "photo"}
+			tt.urlField(&item, photoServer.URL+"/photo.jpg")
+
+			downloader := &Downloader{
+				HTTP:        photoServer.Client(),
+				Client:      mock,
+				Concurrency: 1,
+				Events:      &output.EventWriter{},
+			}
+			summary, err := downloader.Download(context.Background(), []DownloadItem{item}, DownloadOptions{Force: true})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if summary.Completed != 1 {
+				t.Fatalf("expected 1 completed, got %d", summary.Completed)
+			}
+			if calls := mock.sizesCalls.Load(); calls != 0 {
+				t.Errorf("expected 0 GetSizes calls, got %d", calls)
+			}
+			data, err := os.ReadFile(filePath)
+			if err != nil {
+				t.Fatalf("reading download: %v", err)
+			}
+			if string(data) != "inline-photo-data" {
+				t.Errorf("downloaded data = %q, want inline-photo-data", data)
+			}
+		})
+	}
+}
+
+func TestDownloadInlineURLSizeMaxFallsBackToGetSizes(t *testing.T) {
+	photoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("fallback-photo-data"))
+	}))
+	defer photoServer.Close()
+
+	mock := &mockFlickrAPI{
+		sizes: []flickr.Size{
+			{Label: "Small", Width: 100, Height: 100, Source: photoServer.URL + "/small.jpg", Media: "photo"},
+		},
+	}
+	filePath := filepath.Join(t.TempDir(), "photo.jpg")
+	downloader := &Downloader{
+		HTTP:        photoServer.Client(),
+		Client:      mock,
+		Concurrency: 1,
+		Events:      &output.EventWriter{},
+	}
+	items := []DownloadItem{{
+		PhotoID:  "p-size-max",
+		FilePath: filePath,
+		Media:    "photo",
+		URLO:     photoServer.URL + "/original.jpg",
+	}}
+
+	summary, err := downloader.Download(context.Background(), items, DownloadOptions{Force: true, Size: "original", SizeMax: 100})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if summary.Completed != 1 {
+		t.Fatalf("expected 1 completed, got %d", summary.Completed)
+	}
+	if calls := mock.sizesCalls.Load(); calls != 1 {
+		t.Errorf("expected 1 GetSizes call, got %d", calls)
 	}
 }
 
@@ -626,6 +715,45 @@ func TestDownloadSelectSizeError(t *testing.T) {
 	}
 	if summary.Failed != 1 {
 		t.Errorf("expected 1 failed, got %d", summary.Failed)
+	}
+}
+
+func BenchmarkDownloadWithInlineURL(b *testing.B) {
+	photoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("inline-photo-data"))
+	}))
+	defer photoServer.Close()
+
+	mock := &mockFlickrAPI{}
+	downloader := &Downloader{
+		HTTP:        photoServer.Client(),
+		Client:      mock,
+		Concurrency: 1,
+		Events:      &output.EventWriter{},
+	}
+	filePath := filepath.Join(b.TempDir(), "photo.jpg")
+	items := []DownloadItem{{
+		PhotoID:   "p-inline",
+		FilePath:  filePath,
+		SizeLabel: "original",
+		Media:     "photo",
+		URLO:      photoServer.URL + "/photo.jpg",
+	}}
+	opts := DownloadOptions{Force: true}
+
+	b.ResetTimer()
+	for b.Loop() {
+		summary, err := downloader.Download(context.Background(), items, opts)
+		if err != nil {
+			b.Fatalf("unexpected error: %v", err)
+		}
+		if summary.Completed != 1 {
+			b.Fatalf("expected 1 completed, got %d", summary.Completed)
+		}
+	}
+	b.StopTimer()
+	if calls := mock.sizesCalls.Load(); calls != 0 {
+		b.Fatalf("expected 0 GetSizes calls, got %d", calls)
 	}
 }
 

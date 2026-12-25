@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"path/filepath"
 	"testing"
 )
 
@@ -20,6 +21,11 @@ func TestSafeName(t *testing.T) {
 		{"CON", "unnamed", "CON_"},
 		{"PRN", "unnamed", "PRN_"},
 		{"normal-file", "unnamed", "normal-file"},
+		{"con", "unnamed", "con_"},
+		{"lpt9", "unnamed", "lpt9_"},
+		{"  trimmed  ", "unnamed", "trimmed"},
+		{"trailing...  ", "unnamed", "trailing"},
+		{"My Vacation Photos 2026", "unnamed", "My Vacation Photos 2026"},
 	}
 
 	for _, tt := range tests {
@@ -32,9 +38,37 @@ func TestSafeName(t *testing.T) {
 	}
 }
 
+func TestIDDirsPath(t *testing.T) {
+	photoID := "12345678901234567"
+	tests := []struct {
+		name string
+		dest string
+		want string
+	}{
+		{
+			name: "absolute destination",
+			dest: string(filepath.Separator) + "backup",
+			want: filepath.Join(string(filepath.Separator)+"backup", "2c", "97", photoID, photoID+".jpg"),
+		},
+		{
+			name: "current directory destination",
+			dest: ".",
+			want: filepath.Join("2c", "97", photoID, photoID+".jpg"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IDDirsPath(tt.dest, photoID, "jpg"); got != tt.want {
+				t.Errorf("IDDirsPath() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func BenchmarkSafeName(b *testing.B) {
 	for b.Loop() {
-		_ = SafeName("My Vacation Photos/2026: Castle & Gardens", "unnamed")
+		_ = SafeName("My Vacation Photos 2026 Castle Gardens", "unnamed")
 	}
 }
 

@@ -90,13 +90,10 @@ func planToItems(plan *BackupPlan, opts *BackupPlanOptions) []DownloadItem {
 			SizeLabel:      opts.Size,
 			Media:          item.Media,
 			OriginalFormat: item.OriginalFormat,
+			URLO:           item.URLO,
+			URLK:           item.URLK,
 		}
-		if opts.Metadata == "json" || opts.Metadata == "both" {
-			dlItem.MetadataPathJSON = filePath + ".json"
-		}
-		if opts.Metadata == "yaml" || opts.Metadata == "both" {
-			dlItem.MetadataPathYAML = filePath + ".yaml"
-		}
+		setMetadataPaths(&dlItem, opts.Metadata, filePath)
 		items[i] = dlItem
 	}
 	return items
@@ -112,15 +109,19 @@ func idsToItems(photoIDs []string, cfg *DownloadConfig) []DownloadItem {
 			FilePath:  filePath,
 			SizeLabel: cfg.Size,
 		}
-		if cfg.Metadata == "json" || cfg.Metadata == "both" {
-			item.MetadataPathJSON = filePath + ".json"
-		}
-		if cfg.Metadata == "yaml" || cfg.Metadata == "both" {
-			item.MetadataPathYAML = filePath + ".yaml"
-		}
+		setMetadataPaths(&item, cfg.Metadata, filePath)
 		items[i] = item
 	}
 	return items
+}
+
+func setMetadataPaths(item *DownloadItem, metadata, filePath string) {
+	if metadata == "json" || metadata == "both" {
+		item.MetadataPathJSON = filePath + ".json"
+	}
+	if metadata == "yaml" || metadata == "both" {
+		item.MetadataPathYAML = filePath + ".yaml"
+	}
 }
 
 // runDownload wires a Downloader and executes the download.
@@ -143,5 +144,13 @@ func runDownload(ctx context.Context, client flickr.FlickrAPI, httpClient *http.
 
 // DefaultHTTPClient returns an HTTP client suitable for photo downloads.
 func DefaultHTTPClient() *http.Client {
-	return &http.Client{Timeout: 120 * time.Second}
+	baseTransport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return &http.Client{Transport: http.DefaultTransport, Timeout: 120 * time.Second}
+	}
+	transport := baseTransport.Clone()
+	transport.MaxIdleConns = 64
+	transport.MaxIdleConnsPerHost = 16
+	transport.IdleConnTimeout = 90 * time.Second
+	return &http.Client{Transport: transport, Timeout: 120 * time.Second}
 }
