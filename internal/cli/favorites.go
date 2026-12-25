@@ -5,8 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/thedavidweng/flickr-cli/internal/model"
-	"github.com/thedavidweng/flickr-cli/internal/output"
+	"github.com/thedavidweng/flickr-cli/internal/flickr"
 )
 
 var favoritesCmd = &cobra.Command{
@@ -18,50 +17,17 @@ var favoritesListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List favorite photos",
 	RunE: withAuth("favorites.list", func(ctx *CmdContext) error {
-		page, _ := ctx.Cmd.Flags().GetInt("page")
-		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
-
-		params := map[string]string{
-			"user_id":  "me",
-			"page":     fmt.Sprintf("%d", page),
-			"per_page": fmt.Sprintf("%d", perPage),
-		}
-
-		var result struct {
-			Photos struct {
-				Photo []struct {
-					ID    string `json:"id"`
-					Title string `json:"title"`
-				} `json:"photo"`
-				Page    int `json:"page"`
-				Pages   int `json:"pages"`
-				PerPage int `json:"perpage"`
-				Total   int `json:"total"`
-			} `json:"photos"`
-		}
-
+		params := paginationParams(ctx.Cmd, map[string]string{"user_id": "me"})
+		var result flickr.PhotoListResponse
 		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.favorites.getList", params, &result); err != nil {
-			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+			return ctx.apiFailure(err)
 		}
-
-		photos := make([]model.PhotoSummary, len(result.Photos.Photo))
-		for i, p := range result.Photos.Photo {
-			photos[i] = model.PhotoSummary{ID: p.ID, Title: p.Title}
-		}
-
-		if ctx.App.JSON {
-			return ctx.R.Success(ctx.Meta, map[string]any{
-				"photos": photos,
-				"page":   result.Photos.Page,
-				"pages":  result.Photos.Pages,
-				"total":  result.Photos.Total,
-			}, nil)
-		}
-
-		for _, p := range photos {
-			ctx.R.Human("%s\t%s\n", p.ID, p.Title)
-		}
-		return nil
+		return renderFlatPhotoPage(ctx, "photos", result.Photos.Photo, pageFields{
+			Page:    result.Photos.Page,
+			Pages:   result.Photos.Pages,
+			PerPage: result.Photos.PerPage,
+			Total:   result.Photos.Total,
+		})
 	}),
 }
 
@@ -78,7 +44,7 @@ var favoritesAddCmd = &cobra.Command{
 			PlanMsg:  fmt.Sprintf("Would add %s to favorites\n", photoID),
 		}, func() (any, error) {
 			if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.favorites.add", map[string]string{"photo_id": photoID}, nil); err != nil {
-				return nil, ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+				return nil, ctx.apiFailure(err)
 			}
 			ctx.R.Human("Added %s to favorites\n", photoID)
 			return map[string]any{"photo_id": photoID}, nil
@@ -99,7 +65,7 @@ var favoritesRemoveCmd = &cobra.Command{
 			PlanMsg:  fmt.Sprintf("Would remove %s from favorites\n", photoID),
 		}, func() (any, error) {
 			if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.favorites.remove", map[string]string{"photo_id": photoID}, nil); err != nil {
-				return nil, ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+				return nil, ctx.apiFailure(err)
 			}
 			ctx.R.Human("Removed %s from favorites\n", photoID)
 			return map[string]any{"photo_id": photoID}, nil
@@ -108,8 +74,7 @@ var favoritesRemoveCmd = &cobra.Command{
 }
 
 func init() {
-	favoritesListCmd.Flags().Int("page", 1, "page number")
-	favoritesListCmd.Flags().Int("per-page", 50, "items per page")
+	addPaginationFlags(favoritesListCmd)
 
 	favoritesCmd.AddCommand(favoritesListCmd)
 	favoritesCmd.AddCommand(favoritesAddCmd)

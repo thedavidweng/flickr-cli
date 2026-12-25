@@ -8,12 +8,17 @@ import (
 	"github.com/thedavidweng/flickr-cli/internal/cache"
 	"github.com/thedavidweng/flickr-cli/internal/config"
 	"github.com/thedavidweng/flickr-cli/internal/model"
-	"github.com/thedavidweng/flickr-cli/internal/output"
 )
 
 var cacheCmd = &cobra.Command{
 	Use:   "cache",
 	Short: "Manage local cache",
+}
+
+func openProfileCache(profile string) (string, *cache.DB, error) {
+	dbPath := config.DefaultCachePath(profile)
+	db, err := cache.Open(dbPath, profile)
+	return dbPath, db, err
 }
 
 var cacheSyncCmd = &cobra.Command{
@@ -23,10 +28,9 @@ var cacheSyncCmd = &cobra.Command{
 		albums, _ := ctx.Cmd.Flags().GetBool("albums")
 		photos, _ := ctx.Cmd.Flags().GetBool("photos")
 
-		dbPath := config.DefaultCachePath(ctx.App.Profile)
-		db, err := cache.Open(dbPath, ctx.App.Profile)
+		_, db, err := openProfileCache(ctx.App.Profile)
 		if err != nil {
-			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrCache, "opening cache: %v", err))
+			return ctx.failure(model.ErrCache, "opening cache: %v", err)
 		}
 		defer func() { _ = db.Close() }()
 
@@ -35,11 +39,10 @@ var cacheSyncCmd = &cobra.Command{
 			Photos: photos,
 		})
 		if err != nil {
-			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrCache, "syncing cache: %v", err))
+			return ctx.failure(model.ErrCache, "syncing cache: %v", err)
 		}
-
 		if ctx.App.JSON {
-			return ctx.R.Success(ctx.Meta, result, nil)
+			return ctx.success(result)
 		}
 
 		ctx.R.Human("Synced %d albums and %d photos\n", result.AlbumsSynced, result.PhotosSynced)
@@ -50,83 +53,60 @@ var cacheSyncCmd = &cobra.Command{
 var cacheStatsCmd = &cobra.Command{
 	Use:   "stats",
 	Short: "Show cache statistics",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "cache.stats",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		dbPath := config.DefaultCachePath(app.Profile)
-		db, err := cache.Open(dbPath, app.Profile)
+	RunE: withApp("cache.stats", func(ctx *CmdContext) error {
+		dbPath, db, err := openProfileCache(ctx.App.Profile)
 		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrCache, "opening cache: %v", err))
+			return ctx.failure(model.ErrCache, "opening cache: %v", err)
 		}
 		defer func() { _ = db.Close() }()
 
 		stats, err := db.Stats()
 		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrCache, "getting stats: %v", err))
+			return ctx.failure(model.ErrCache, "getting stats: %v", err)
 		}
-
 		fileSize, _ := cache.StatFile(dbPath)
 		stats.Path = dbPath
 
-		if app.JSON {
-			return r.Success(meta, map[string]any{
+		if ctx.App.JSON {
+			return ctx.success(map[string]any{
 				"path":       dbPath,
 				"counts":     stats.Counts,
 				"file_bytes": fileSize,
-			}, nil)
+			})
 		}
 
-		r.Human("Cache path: %s\n", dbPath)
-		r.Human("File size:  %d bytes\n", fileSize)
-		r.Human("Albums:     %d\n", stats.Counts.Albums)
-		r.Human("Photos:     %d\n", stats.Counts.Photos)
-		r.Human("Checksums:  %d\n", stats.Counts.Checksums)
-		r.Human("Jobs:       %d\n", stats.Counts.Jobs)
+		ctx.R.Human("Cache path: %s\n", dbPath)
+		ctx.R.Human("File size:  %d bytes\n", fileSize)
+		ctx.R.Human("Albums:     %d\n", stats.Counts.Albums)
+		ctx.R.Human("Photos:     %d\n", stats.Counts.Photos)
+		ctx.R.Human("Checksums:  %d\n", stats.Counts.Checksums)
+		ctx.R.Human("Jobs:       %d\n", stats.Counts.Jobs)
 		return nil
-	},
+	}),
 }
 
 var cacheCleanupCmd = &cobra.Command{
 	Use:   "cleanup",
 	Short: "Remove expired cache entries",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "cache.cleanup",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		olderThan, _ := cmd.Flags().GetDuration("older-than")
-
-		dbPath := config.DefaultCachePath(app.Profile)
-		db, err := cache.Open(dbPath, app.Profile)
+	RunE: withApp("cache.cleanup", func(ctx *CmdContext) error {
+		olderThan, _ := ctx.Cmd.Flags().GetDuration("older-than")
+		_, db, err := openProfileCache(ctx.App.Profile)
 		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrCache, "opening cache: %v", err))
+			return ctx.failure(model.ErrCache, "opening cache: %v", err)
 		}
 		defer func() { _ = db.Close() }()
 
 		count, err := db.Cleanup(olderThan)
 		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrCache, "cleanup: %v", err))
+			return ctx.failure(model.ErrCache, "cleanup: %v", err)
+		}
+		if ctx.App.JSON {
+			return ctx.success(map[string]any{"removed": count})
 		}
 
-		if app.JSON {
-			return r.Success(meta, map[string]any{"removed": count}, nil)
-		}
-
-		r.Human("Removed %d entries older than %s\n", count, olderThan)
+		ctx.R.Human("Removed %d entries older than %s\n", count, olderThan)
 		return nil
-	},
+	}),
 }
 
 func init() {
