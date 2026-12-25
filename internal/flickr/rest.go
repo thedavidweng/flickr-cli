@@ -20,7 +20,10 @@ type flickrResponse struct {
 	Message string `json:"message"`
 }
 
-var flickrFailMarker = []byte(`"fail"`)
+var (
+	flickrFailMarker  = []byte(`"fail"`)
+	jsonUnicodeEscape = []byte(`\u`)
+)
 
 // CallRaw makes a REST API call and returns the raw JSON response.
 // It retries on HTTP 5xx status codes up to c.Retries times with exponential backoff.
@@ -34,7 +37,7 @@ func (c *Client) CallRaw(ctx context.Context, method string, params map[string]s
 			}
 			return fmt.Errorf("parsing response: invalid JSON")
 		}
-		if bytes.Contains(body, flickrFailMarker) {
+		if bytes.Contains(body, flickrFailMarker) || bytes.Contains(body, jsonUnicodeEscape) {
 			var fr flickrResponse
 			if err := json.Unmarshal(body, &fr); err != nil {
 				return fmt.Errorf("parsing response: %w", err)
@@ -172,7 +175,7 @@ func (c *Client) Call(ctx context.Context, method string, params map[string]stri
 		return err
 	}
 	return c.callWithRetry(ctx, method, params, func(body []byte) error {
-		if bytes.Contains(body, flickrFailMarker) {
+		if bytes.Contains(body, flickrFailMarker) || bytes.Contains(body, jsonUnicodeEscape) {
 			var fr flickrResponse
 			if err := json.Unmarshal(body, &fr); err == nil && fr.Stat == "fail" {
 				return &FlickrError{

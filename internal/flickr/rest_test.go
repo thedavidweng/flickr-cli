@@ -157,6 +157,47 @@ func TestCallFailResponseWhitespace(t *testing.T) {
 	}
 }
 
+func TestCallRawUnicodeEscapedFailResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"stat":"\u0066ail","code":1,"message":"Not found"}`))
+	}))
+	defer server.Close()
+
+	client := &Client{
+		APIKey:    "test-key",
+		HTTP:      server.Client(),
+		Endpoints: Endpoints{REST: server.URL + "/"},
+	}
+
+	_, err := client.CallRaw(context.Background(), "flickr.test.fail", nil)
+	var flickrErr *FlickrError
+	if !errors.As(err, &flickrErr) {
+		t.Fatalf("expected FlickrError, got %v", err)
+	}
+}
+
+func TestCallUnicodeEscapedFailResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"stat":"\u0066ail","code":1,"message":"Not found"}`))
+	}))
+	defer server.Close()
+
+	client := &Client{
+		APIKey:    "test-key",
+		HTTP:      server.Client(),
+		Endpoints: Endpoints{REST: server.URL + "/"},
+	}
+
+	var result map[string]any
+	err := client.Call(context.Background(), "flickr.test.fail", nil, &result)
+	var flickrErr *FlickrError
+	if !errors.As(err, &flickrErr) {
+		t.Fatalf("expected FlickrError, got %v", err)
+	}
+}
+
 func TestCallSuccessContainingFailString(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
