@@ -39,11 +39,30 @@ func TestSafeName(t *testing.T) {
 }
 
 func TestIDDirsPath(t *testing.T) {
-	dest := string(filepath.Separator) + "backup"
-	got := IDDirsPath(dest, "12345678901234567", "jpg")
-	want := filepath.Join(dest, "2c", "97", "12345678901234567", "12345678901234567.jpg")
-	if got != want {
-		t.Errorf("IDDirsPath() = %q, want %q", got, want)
+	photoID := "12345678901234567"
+	tests := []struct {
+		name string
+		dest string
+		want string
+	}{
+		{
+			name: "absolute destination",
+			dest: string(filepath.Separator) + "backup",
+			want: filepath.Join(string(filepath.Separator)+"backup", "2c", "97", photoID, photoID+".jpg"),
+		},
+		{
+			name: "current directory destination",
+			dest: ".",
+			want: filepath.Join("2c", "97", photoID, photoID+".jpg"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IDDirsPath(tt.dest, photoID, "jpg"); got != tt.want {
+				t.Errorf("IDDirsPath() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

@@ -160,7 +160,7 @@ func canJoinIDDirsFast(dest, photoID, ext string) bool {
 	if filepath.Separator != '/' && (strings.ContainsRune(dest, '/') || strings.ContainsRune(photoID, '/') || strings.ContainsRune(ext, '/') || strings.ContainsRune(dest, ':')) {
 		return false
 	}
-	return dest != "" && filepath.Clean(dest) == dest && !strings.HasSuffix(dest, string(filepath.Separator)) && simplePathElement(photoID) && noPathSeparator(ext)
+	return dest != "" && dest != "." && filepath.Clean(dest) == dest && !strings.HasSuffix(dest, string(filepath.Separator)) && simplePathElement(photoID) && noPathSeparator(ext)
 }
 
 func simplePathElement(s string) bool {
