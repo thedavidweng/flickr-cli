@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,10 +97,13 @@ func TestRequireAuthNotAuthenticated(t *testing.T) {
 }
 
 func TestAlbumPhotoBatchParallelPreservesOrder(t *testing.T) {
+	photoIDs := []string{"photo-3", "photo-1", "photo-2", "photo-5", "photo-4", "photo-6"}
 	var active atomic.Int32
 	var maxActive atomic.Int32
 	var calls atomic.Int32
 	var reorderedIDs atomic.Value
+	var orderMu sync.Mutex
+	albumOrder := make([]string, 0, len(photoIDs))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.FormValue("method") {
@@ -113,10 +117,17 @@ func TestAlbumPhotoBatchParallelPreservesOrder(t *testing.T) {
 				}
 			}
 			time.Sleep(10 * time.Millisecond)
+			orderMu.Lock()
+			albumOrder = append(albumOrder, r.FormValue("photo_id"))
+			orderMu.Unlock()
 			active.Add(-1)
 			_, _ = fmt.Fprint(w, `{"stat":"ok"}`)
 		case "flickr.photosets.reorderPhotos":
-			reorderedIDs.Store(r.FormValue("photo_ids"))
+			ids := r.FormValue("photo_ids")
+			reorderedIDs.Store(ids)
+			orderMu.Lock()
+			albumOrder = append([]string(nil), strings.Split(ids, ",")...)
+			orderMu.Unlock()
 			_, _ = fmt.Fprint(w, `{"stat":"ok"}`)
 		default:
 			http.Error(w, "unexpected method", http.StatusInternalServerError)
@@ -124,7 +135,6 @@ func TestAlbumPhotoBatchParallelPreservesOrder(t *testing.T) {
 	}))
 	defer server.Close()
 
-	photoIDs := []string{"photo-3", "photo-1", "photo-2", "photo-5", "photo-4", "photo-6"}
 	buf := new(bytes.Buffer)
 	cmd := &cobra.Command{}
 	cmd.SetOut(buf)
@@ -181,6 +191,17 @@ func TestAlbumPhotoBatchParallelPreservesOrder(t *testing.T) {
 	}
 	if want := strings.Join(photoIDs, ","); gotReorderedIDs != want {
 		t.Errorf("reordered photo IDs = %q, expected %q", gotReorderedIDs, want)
+	}
+	orderMu.Lock()
+	finalOrder := append([]string(nil), albumOrder...)
+	orderMu.Unlock()
+	if len(finalOrder) != len(photoIDs) {
+		t.Fatalf("expected %d album photos, got %d", len(photoIDs), len(finalOrder))
+	}
+	for i, id := range photoIDs {
+		if finalOrder[i] != id {
+			t.Errorf("album order[%d] = %s, expected %s", i, finalOrder[i], id)
+		}
 	}
 }
 
