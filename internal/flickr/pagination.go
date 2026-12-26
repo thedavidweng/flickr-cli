@@ -2,8 +2,8 @@ package flickr
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"sync"
 )
 
 // PageInfo holds pagination metadata from a Flickr response.
@@ -23,110 +23,144 @@ type PageResult[T any] struct {
 // PageFetcher is a function that fetches a single page of results.
 type PageFetcher[T any] func(ctx context.Context, page, perPage int) (PageResult[T], error)
 
-// Walker lazily iterates through paginated Flickr API results.
-// It fetches pages on demand as items are consumed, similar to
-// the Python library's Walker pattern. This is memory-efficient
-// for large collections because only one page is buffered at a time.
-//
-// Usage:
-//
-//	w := flickr.NewWalker(ctx, 500, fetcher)
-//	for item := range w.Items() {
-//	    // process item
-//	}
-//	if err := w.Err(); err != nil { ... }
+// Walker iterates through paginated Flickr API results in page order.
 type Walker[T any] struct {
-	ctx     context.Context
-	fetch   PageFetcher[T]
-	perPage int
-	page    int
-	pages   int
-	buf     []T
-	bufIdx  int
-	err     error
-	done    bool
+	ctx      context.Context
+	fetch    PageFetcher[T]
+	perPage  int
+	prefetch int
+	errMu    sync.RWMutex
+	err      error
 }
 
 // NewWalker creates a Walker that lazily paginates through results.
 func NewWalker[T any](ctx context.Context, perPage int, fetch PageFetcher[T]) *Walker[T] {
 	return &Walker[T]{
-		ctx:     ctx,
-		fetch:   fetch,
-		perPage: perPage,
-		page:    1,
+		ctx:      ctx,
+		fetch:    fetch,
+		perPage:  perPage,
+		prefetch: 2,
 	}
 }
 
-// next fetches the next page if the buffer is exhausted.
-func (w *Walker[T]) next() bool {
-	if w.done {
-		return false
-	}
-	if w.bufIdx < len(w.buf) {
-		return true
-	}
-
-	result, err := w.fetch(w.ctx, w.page, w.perPage)
-	if err != nil {
-		w.err = fmt.Errorf("fetching page %d: %w", w.page, err)
-		w.done = true
-		return false
-	}
-
-	w.buf = result.Items
-	w.bufIdx = 0
-	w.pages = result.Info.Pages
-
-	if len(w.buf) == 0 || w.page >= w.pages {
-		w.done = true
-		return len(w.buf) > 0
-	}
-	w.page++
-	return true
+// WithPrefetch sets how many pages beyond the next page are fetched ahead.
+func (w *Walker[T]) WithPrefetch(n int) *Walker[T] {
+	w.prefetch = max(n, 0)
+	return w
 }
 
-// Items returns a channel that yields items lazily.
-// The channel is closed when all pages are exhausted or an error occurs.
+// Items returns a channel that yields items in page order.
 func (w *Walker[T]) Items() <-chan T {
-	ch := make(chan T)
+	ch := make(chan T, max(w.perPage, 1))
 	go func() {
 		defer close(ch)
-		for w.next() {
-			for w.bufIdx < len(w.buf) {
-				item := w.buf[w.bufIdx]
-				w.bufIdx++
+		fetchCtx, cancel := context.WithCancel(w.ctx)
+		defer cancel()
+
+		type outcome struct {
+			result PageResult[T]
+			err    error
+		}
+
+		pending := make(map[int]<-chan outcome)
+		totalPages := 0
+		lastScheduled := 1
+
+		schedule := func(page int) {
+			resultCh := make(chan outcome, 1)
+			pending[page] = resultCh
+			go func() {
+				result, err := w.fetch(fetchCtx, page, w.perPage)
+				resultCh <- outcome{result: result, err: err}
+			}()
+		}
+		scheduleAhead := func(current int) {
+			if w.prefetch == 0 || totalPages <= 1 {
+				return
+			}
+			limit := min(current+w.prefetch+1, totalPages)
+			if lastScheduled < current {
+				lastScheduled = current
+			}
+			for lastScheduled < limit {
+				lastScheduled++
+				schedule(lastScheduled)
+			}
+		}
+		fetchPage := func(page int) (PageResult[T], error) {
+			if err := w.ctx.Err(); err != nil {
+				return PageResult[T]{}, err
+			}
+			if resultCh, ok := pending[page]; ok {
+				delete(pending, page)
+				select {
+				case result := <-resultCh:
+					return result.result, result.err
+				case <-fetchCtx.Done():
+					return PageResult[T]{}, fetchCtx.Err()
+				}
+			}
+			return w.fetch(fetchCtx, page, w.perPage)
+		}
+		setFetchErr := func(page int, err error) {
+			if ctxErr := w.ctx.Err(); ctxErr != nil {
+				w.setErr(ctxErr)
+				return
+			}
+			w.setErr(fmt.Errorf("fetching page %d: %w", page, err))
+		}
+
+		result, err := fetchPage(1)
+		if err != nil {
+			setFetchErr(1, err)
+			return
+		}
+
+		for page := 1; ; {
+			if err := w.ctx.Err(); err != nil {
+				w.setErr(err)
+				return
+			}
+			totalPages = result.Info.Pages
+			scheduleAhead(page)
+			for _, item := range result.Items {
+				if err := w.ctx.Err(); err != nil {
+					w.setErr(err)
+					return
+				}
 				select {
 				case ch <- item:
 				case <-w.ctx.Done():
-					w.err = w.ctx.Err()
+					w.setErr(w.ctx.Err())
 					return
 				}
+			}
+			if len(result.Items) == 0 || page >= totalPages {
+				return
+			}
+
+			page++
+			result, err = fetchPage(page)
+			if err != nil {
+				setFetchErr(page, err)
+				return
 			}
 		}
 	}()
 	return ch
 }
 
-// Err returns the first error encountered during iteration, if any.
-func (w *Walker[T]) Err() error {
-	return w.err
+func (w *Walker[T]) setErr(err error) {
+	w.errMu.Lock()
+	defer w.errMu.Unlock()
+	if w.err == nil {
+		w.err = err
+	}
 }
 
-// extractPageInfo extracts PageInfo from a raw JSON response.
-func extractPageInfo(raw json.RawMessage, infoKey string) (PageInfo, error) {
-	var full map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &full); err != nil {
-		return PageInfo{}, err
-	}
-
-	infoRaw, ok := full[infoKey]
-	if !ok {
-		return PageInfo{}, nil
-	}
-
-	var info PageInfo
-	if err := json.Unmarshal(infoRaw, &info); err != nil {
-		return PageInfo{}, err
-	}
-	return info, nil
+// Err returns the first error encountered during iteration, if any.
+func (w *Walker[T]) Err() error {
+	w.errMu.RLock()
+	defer w.errMu.RUnlock()
+	return w.err
 }

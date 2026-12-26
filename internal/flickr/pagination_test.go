@@ -2,39 +2,14 @@ package flickr
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
-
-func TestExtractPageInfo(t *testing.T) {
-	// The extractPageInfo function expects a wrapper object with the info key
-	raw := json.RawMessage(`{"photos":{"page":1,"pages":5,"per_page":100,"total":500}}`)
-	info, err := extractPageInfo(raw, "photos")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if info.Page != 1 {
-		t.Errorf("expected page 1, got %d", info.Page)
-	}
-	if info.Pages != 5 {
-		t.Errorf("expected pages 5, got %d", info.Pages)
-	}
-}
-
-func TestExtractPageInfoMissingKey(t *testing.T) {
-	raw := json.RawMessage(`{"other":{"page":1}}`)
-	info, err := extractPageInfo(raw, "photos")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if info.Page != 0 {
-		t.Errorf("expected page 0 for missing key, got %d", info.Page)
-	}
-}
 
 func TestWalkerSinglePage(t *testing.T) {
 	fetcher := func(ctx context.Context, page, perPage int) (PageResult[string], error) {
@@ -114,6 +89,56 @@ func TestWalkerMultiplePages(t *testing.T) {
 		if !fetchedPages[p] {
 			t.Errorf("page %d should have been fetched", p)
 		}
+	}
+}
+
+func TestWalkerPrefetchOverlapsAndPreservesOrder(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	release := make(chan struct{})
+	var started atomic.Int32
+	fetcher := func(ctx context.Context, page, perPage int) (PageResult[int], error) {
+		if page > 1 {
+			started.Add(1)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return PageResult[int]{}, ctx.Err()
+			}
+		}
+		return PageResult[int]{
+			Info:  PageInfo{Page: page, Pages: 4, PerPage: perPage, Total: 4},
+			Items: []int{page},
+		}, nil
+	}
+
+	w := NewWalker(ctx, 1, fetcher)
+	items := w.Items()
+	if got := <-items; got != 1 {
+		t.Fatalf("expected first item 1, got %d", got)
+	}
+	deadline := time.After(500 * time.Millisecond)
+	for started.Load() < 2 {
+		select {
+		case <-deadline:
+			t.Fatalf("expected at least 2 prefetched pages, got %d", started.Load())
+		default:
+			runtime.Gosched()
+		}
+	}
+	close(release)
+
+	for want := 2; want <= 4; want++ {
+		if got := <-items; got != want {
+			t.Fatalf("expected item %d, got %d", want, got)
+		}
+	}
+	if _, ok := <-items; ok {
+		t.Fatal("expected item channel to close")
+	}
+	if err := w.Err(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
@@ -235,6 +260,49 @@ func TestWalkerManyItemsAcrossPages(t *testing.T) {
 	for i, v := range got {
 		if v != expected[i] {
 			t.Errorf("item %d: expected %q, got %q", i, expected[i], v)
+		}
+	}
+}
+
+func BenchmarkWalkerMultiPage(b *testing.B) {
+	const (
+		pageCount = 10
+		perPage   = 100
+		latency   = 2 * time.Millisecond
+	)
+	pageItems := make([][]int, pageCount+1)
+	for page := 1; page <= pageCount; page++ {
+		pageItems[page] = make([]int, perPage)
+		for i := range pageItems[page] {
+			pageItems[page][i] = (page-1)*perPage + i
+		}
+	}
+	fetcher := func(ctx context.Context, page, perPage int) (PageResult[int], error) {
+		timer := time.NewTimer(latency)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return PageResult[int]{}, ctx.Err()
+		}
+		return PageResult[int]{
+			Info:  PageInfo{Page: page, Pages: pageCount, PerPage: perPage, Total: pageCount * perPage},
+			Items: pageItems[page],
+		}, nil
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		w := NewWalker(context.Background(), perPage, fetcher)
+		count := 0
+		for range w.Items() {
+			count++
+		}
+		if err := w.Err(); err != nil {
+			b.Fatalf("Walker: %v", err)
+		}
+		if count != pageCount*perPage {
+			b.Fatalf("expected %d items, got %d", pageCount*perPage, count)
 		}
 	}
 }

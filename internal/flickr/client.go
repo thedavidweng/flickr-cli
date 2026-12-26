@@ -28,13 +28,22 @@ type Client struct {
 
 // NewClient creates a new Flickr client with default settings.
 func NewClient(apiKey, apiSecret, oauthToken, oauthSecret string) *Client {
+	baseTransport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		baseTransport = &http.Transport{}
+	}
+	transport := baseTransport.Clone()
+	transport.MaxIdleConns = 64
+	transport.MaxIdleConnsPerHost = 16
+	transport.IdleConnTimeout = 90 * time.Second
 	return &Client{
 		APIKey:      apiKey,
 		APISecret:   apiSecret,
 		OAuthToken:  oauthToken,
 		OAuthSecret: oauthSecret,
 		HTTP: &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout:   30 * time.Second,
+			Transport: transport,
 		},
 		UserAgent: "flickr-cli/1.0",
 		Endpoints: DefaultEndpoints(),
@@ -77,28 +86,30 @@ func (c *Client) Signer() OAuthSigner {
 	})
 }
 
-// RequestToken obtains a request token from Flickr.
-func (c *Client) RequestToken(ctx context.Context, callback string) (*RequestTokenResponse, error) {
-	params := map[string][]string{
-		"oauth_callback": {callback},
-	}
-
+func (c *Client) postOAuthForm(ctx context.Context, endpoint string, signParams, form url.Values, operation string) (url.Values, error) {
 	signer := c.Signer()
-	oauthParams, err := signer.Sign("POST", c.Endpoints.RequestToken, params)
+	oauthParams, err := signer.Sign("POST", endpoint, signParams)
 	if err != nil {
-		return nil, fmt.Errorf("signing request token: %w", err)
+		return nil, fmt.Errorf("signing %s: %w", operation, err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", c.Endpoints.RequestToken, http.NoBody)
+	var requestBody io.Reader = http.NoBody
+	if len(form) > 0 {
+		requestBody = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
 	req.Header.Set("Authorization", AuthorizationHeader(oauthParams))
 	req.Header.Set("User-Agent", c.UserAgent)
+	if len(form) > 0 {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("requesting token: %w", err)
+		return nil, fmt.Errorf("posting OAuth form: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -106,14 +117,25 @@ func (c *Client) RequestToken(ctx context.Context, callback string) (*RequestTok
 	if err != nil {
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("request token failed: %s %s", resp.Status, string(body))
+		return nil, fmt.Errorf("%s failed: %s %s", operation, resp.Status, string(body))
 	}
 
 	values, err := url.ParseQuery(string(body))
 	if err != nil {
 		return nil, fmt.Errorf("parsing response: %w", err)
+	}
+	return values, nil
+}
+
+// RequestToken obtains a request token from Flickr.
+func (c *Client) RequestToken(ctx context.Context, callback string) (*RequestTokenResponse, error) {
+	params := url.Values{
+		"oauth_callback": {callback},
+	}
+	values, err := c.postOAuthForm(ctx, c.Endpoints.RequestToken, params, nil, "request token")
+	if err != nil {
+		return nil, err
 	}
 
 	return &RequestTokenResponse{
@@ -136,7 +158,6 @@ func (c *Client) AuthorizationURL(token, perms string) string {
 
 // AccessToken exchanges a request token and verifier for an access token.
 func (c *Client) AccessToken(ctx context.Context, requestToken, requestTokenSecret, verifier string) (*AccessTokenResponse, error) {
-	// Create a temporary client with request token credentials
 	tempClient := &Client{
 		APIKey:      c.APIKey,
 		APISecret:   c.APISecret,
@@ -147,47 +168,12 @@ func (c *Client) AccessToken(ctx context.Context, requestToken, requestTokenSecr
 		Endpoints:   c.Endpoints,
 	}
 
-	params := map[string][]string{
-		"oauth_verifier": {verifier},
-	}
-
-	signer := tempClient.Signer()
-	oauthParams, err := signer.Sign("POST", c.Endpoints.AccessToken, params)
-	if err != nil {
-		return nil, fmt.Errorf("signing access token: %w", err)
-	}
-
-	// Add verifier to form body
 	form := url.Values{
 		"oauth_verifier": {verifier},
 	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", c.Endpoints.AccessToken, strings.NewReader(form.Encode()))
+	values, err := tempClient.postOAuthForm(ctx, c.Endpoints.AccessToken, form, form, "access token")
 	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
-	}
-	req.Header.Set("Authorization", AuthorizationHeader(oauthParams))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", c.UserAgent)
-
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("requesting access token: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("access token failed: %s %s", resp.Status, string(body))
-	}
-
-	values, err := url.ParseQuery(string(body))
-	if err != nil {
-		return nil, fmt.Errorf("parsing response: %w", err)
+		return nil, err
 	}
 
 	return &AccessTokenResponse{
