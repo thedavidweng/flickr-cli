@@ -4,9 +4,6 @@ import (
 	"encoding/json"
 
 	"github.com/spf13/cobra"
-
-	"github.com/thedavidweng/flickr-cli/internal/model"
-	"github.com/thedavidweng/flickr-cli/internal/output"
 )
 
 var apiCmd = &cobra.Command{
@@ -14,115 +11,66 @@ var apiCmd = &cobra.Command{
 	Short: "Direct Flickr API access",
 }
 
+func decodeAPIResult(result json.RawMessage) any {
+	var resp any
+	_ = json.Unmarshal(result, &resp)
+	return resp
+}
+
 var apiCallCmd = &cobra.Command{
 	Use:   "call [method]",
 	Short: "Call a Flickr API method",
 	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "api.call",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		method := args[0]
-		params, _ := cmd.Flags().GetStringToString("param")
-		raw, _ := cmd.Flags().GetBool("raw")
-		authMode, _ := cmd.Flags().GetString("auth")
-
-		client, _, err := getClient(app)
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
-		}
+	RunE: withClient("api.call", func(ctx *CmdContext) error {
+		method := ctx.Args[0]
+		params, _ := ctx.Cmd.Flags().GetStringToString("param")
+		raw, _ := ctx.Cmd.Flags().GetBool("raw")
+		authMode, _ := ctx.Cmd.Flags().GetString("auth")
 
 		if authMode == "required" {
-			if err := requireAuth(&r, meta, client); err != nil {
+			if err := requireAuth(&ctx.R, ctx.Meta, ctx.Client); err != nil {
 				return err
 			}
 		}
-
 		if authMode == "none" {
-			client.OAuthToken = ""
-			client.OAuthSecret = ""
+			ctx.Client.OAuthToken = ""
+			ctx.Client.OAuthSecret = ""
 		}
 
-		result, err := client.CallRaw(cmd.Context(), method, params)
+		result, err := ctx.Client.CallRaw(ctx.Cmd.Context(), method, params)
 		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+			return ctx.apiFailure(err)
 		}
-
 		if raw {
-			var rawJSON any
-			_ = json.Unmarshal(result, &rawJSON)
-			return r.Success(meta, map[string]any{"raw": rawJSON}, nil)
+			return ctx.success(map[string]any{"raw": decodeAPIResult(result)})
 		}
-
-		var resp any
-		_ = json.Unmarshal(result, &resp)
-		return r.Success(meta, map[string]any{"response": resp}, nil)
-	},
+		return ctx.success(map[string]any{"response": decodeAPIResult(result)})
+	}),
 }
 
 var apiMethodsCmd = &cobra.Command{
 	Use:   "methods",
 	Short: "List available API methods",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "api.methods",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
+	RunE: withClient("api.methods", func(ctx *CmdContext) error {
+		result, err := ctx.Client.GetMethods(ctx.Cmd.Context())
 		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
+			return ctx.apiFailure(err)
 		}
-
-		result, err := client.GetMethods(cmd.Context())
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
-		}
-
-		var resp any
-		_ = json.Unmarshal(result, &resp)
-		return r.Success(meta, resp, nil)
-	},
+		return ctx.success(decodeAPIResult(result))
+	}),
 }
 
 var apiMethodInfoCmd = &cobra.Command{
 	Use:   "method-info [method]",
 	Short: "Show method parameters and documentation",
 	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		app := GetAppContext(cmd.Context())
-		r := newRenderer(app, cmd)
-		meta := output.RuntimeMetaInput{
-			Command:   "api.method-info",
-			Profile:   app.Profile,
-			RequestID: app.RequestID,
-			StartedAt: app.StartedAt,
-		}
-
-		client, _, err := getClient(app)
+	RunE: withClient("api.method-info", func(ctx *CmdContext) error {
+		result, err := ctx.Client.GetMethodInfo(ctx.Cmd.Context(), ctx.Args[0])
 		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrConfig, "%v", err))
+			return ctx.apiFailure(err)
 		}
-
-		result, err := client.GetMethodInfo(cmd.Context(), args[0])
-		if err != nil {
-			return r.Failure(meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
-		}
-
-		var resp any
-		_ = json.Unmarshal(result, &resp)
-		return r.Success(meta, resp, nil)
-	},
+		return ctx.success(decodeAPIResult(result))
+	}),
 }
 
 func init() {

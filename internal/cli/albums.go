@@ -6,8 +6,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/thedavidweng/flickr-cli/internal/flickr"
 	"github.com/thedavidweng/flickr-cli/internal/model"
-	"github.com/thedavidweng/flickr-cli/internal/output"
 )
 
 var albumsCmd = &cobra.Command{
@@ -15,59 +15,34 @@ var albumsCmd = &cobra.Command{
 	Short: "Manage Flickr albums/photosets",
 }
 
+func albumFromPhotoset(ps *flickr.PhotosetListItem) model.Album {
+	return model.Album{
+		ID:             ps.ID,
+		Title:          ps.Title.Content,
+		Description:    ps.Description.Content,
+		PhotoCount:     ps.Photos,
+		PrimaryPhotoID: ps.PrimaryPhotoID,
+		CreatedAt:      ps.DateCreate,
+		UpdatedAt:      ps.DateUpdate,
+	}
+}
+
 var albumsListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List albums",
 	RunE: withAuth("albums.list", func(ctx *CmdContext) error {
-		page, _ := ctx.Cmd.Flags().GetInt("page")
-		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
 		sortBy, _ := ctx.Cmd.Flags().GetString("sort")
+		params := paginationParams(ctx.Cmd, map[string]string{"user_id": "me"})
 
-		params := map[string]string{
-			"user_id":  "me",
-			"page":     fmt.Sprintf("%d", page),
-			"per_page": fmt.Sprintf("%d", perPage),
-		}
-
-		var result struct {
-			Photosets struct {
-				Photoset []struct {
-					ID    string `json:"id"`
-					Title struct {
-						Content string `json:"_content"`
-					} `json:"title"`
-					Description struct {
-						Content string `json:"_content"`
-					} `json:"description"`
-					Photos         int    `json:"photos"`
-					PrimaryPhotoID string `json:"primary_photo_id"`
-					DateCreate     string `json:"date_create"`
-					DateUpdate     string `json:"date_update"`
-				} `json:"photoset"`
-				Page    int `json:"page"`
-				Pages   int `json:"pages"`
-				PerPage int `json:"perpage"`
-				Total   int `json:"total"`
-			} `json:"photosets"`
-		}
-
+		var result flickr.PhotosetListResponse
 		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.getList", params, &result); err != nil {
-			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+			return ctx.apiFailure(err)
 		}
 
 		albums := make([]model.Album, len(result.Photosets.Photoset))
-		for i, ps := range result.Photosets.Photoset {
-			albums[i] = model.Album{
-				ID:             ps.ID,
-				Title:          ps.Title.Content,
-				Description:    ps.Description.Content,
-				PhotoCount:     ps.Photos,
-				PrimaryPhotoID: ps.PrimaryPhotoID,
-				CreatedAt:      ps.DateCreate,
-				UpdatedAt:      ps.DateUpdate,
-			}
+		for i := range result.Photosets.Photoset {
+			albums[i] = albumFromPhotoset(&result.Photosets.Photoset[i])
 		}
-
 		switch sortBy {
 		case "title":
 			sort.Slice(albums, func(i, j int) bool { return albums[i].Title < albums[j].Title })
@@ -80,19 +55,15 @@ var albumsListCmd = &cobra.Command{
 		}
 
 		if ctx.App.JSON {
-			return ctx.R.Success(ctx.Meta, map[string]any{
-				"items": albums,
-				"pagination": map[string]any{
-					"page":     result.Photosets.Page,
-					"pages":    result.Photosets.Pages,
-					"per_page": result.Photosets.PerPage,
-					"total":    result.Photosets.Total,
-				},
-			}, nil)
+			return ctx.success(nestedPageData(albums, pageFields{
+				Page:    result.Photosets.Page,
+				Pages:   result.Photosets.Pages,
+				PerPage: result.Photosets.PerPage,
+				Total:   result.Photosets.Total,
+			}))
 		}
 
-		tw := output.NewTableWriter(ctx.R.Out)
-		tw.Header("ID", "Title", "Photos")
+		tw := outputTable(ctx, "ID", "Title", "Photos")
 		for _, a := range albums {
 			tw.Row(a.ID, a.Title, fmt.Sprintf("%d", a.PhotoCount))
 		}
@@ -105,43 +76,17 @@ var albumsShowCmd = &cobra.Command{
 	Short: "Show album metadata",
 	Args:  cobra.ExactArgs(1),
 	RunE: withAuth("albums.show", func(ctx *CmdContext) error {
-		albumID := ctx.Args[0]
-		params := map[string]string{
-			"photoset_id": albumID,
-		}
-
 		var result struct {
-			Photoset struct {
-				ID    string `json:"id"`
-				Title struct {
-					Content string `json:"_content"`
-				} `json:"title"`
-				Description struct {
-					Content string `json:"_content"`
-				} `json:"description"`
-				Photos         int    `json:"photos"`
-				PrimaryPhotoID string `json:"primary_photo_id"`
-				DateCreate     string `json:"date_create"`
-				DateUpdate     string `json:"date_update"`
-			} `json:"photoset"`
+			Photoset flickr.PhotosetListItem `json:"photoset"`
 		}
-
+		params := map[string]string{"photoset_id": ctx.Args[0]}
 		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.getInfo", params, &result); err != nil {
-			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+			return ctx.apiFailure(err)
 		}
 
-		album := model.Album{
-			ID:             result.Photoset.ID,
-			Title:          result.Photoset.Title.Content,
-			Description:    result.Photoset.Description.Content,
-			PhotoCount:     result.Photoset.Photos,
-			PrimaryPhotoID: result.Photoset.PrimaryPhotoID,
-			CreatedAt:      result.Photoset.DateCreate,
-			UpdatedAt:      result.Photoset.DateUpdate,
-		}
-
+		album := albumFromPhotoset(&result.Photoset)
 		if ctx.App.JSON {
-			return ctx.R.Success(ctx.Meta, album, nil)
+			return ctx.success(album)
 		}
 
 		ctx.R.Human("ID:          %s\n", album.ID)
@@ -159,69 +104,25 @@ var albumsPhotosCmd = &cobra.Command{
 	Short: "List photos in an album",
 	Args:  cobra.ExactArgs(1),
 	RunE: withAuth("albums.photos", func(ctx *CmdContext) error {
-		albumID := ctx.Args[0]
-		page, _ := ctx.Cmd.Flags().GetInt("page")
-		perPage, _ := ctx.Cmd.Flags().GetInt("per-page")
-
-		params := map[string]string{
-			"photoset_id": albumID,
-			"page":        fmt.Sprintf("%d", page),
-			"per_page":    fmt.Sprintf("%d", perPage),
-		}
-
-		var result struct {
-			Photoset struct {
-				Photo []struct {
-					ID    string `json:"id"`
-					Title string `json:"title"`
-				} `json:"photo"`
-				Page    int `json:"page"`
-				Pages   int `json:"pages"`
-				PerPage int `json:"perpage"`
-				Total   int `json:"total"`
-			} `json:"photoset"`
-		}
-
+		params := paginationParams(ctx.Cmd, map[string]string{"photoset_id": ctx.Args[0]})
+		var result flickr.PhotosetGetPhotosResponse
 		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.getPhotos", params, &result); err != nil {
-			return ctx.R.Failure(ctx.Meta, output.Errorf(model.ErrFlickrAPI, "%v", err))
+			return ctx.apiFailure(err)
 		}
-
-		photos := make([]model.PhotoSummary, len(result.Photoset.Photo))
-		for i, p := range result.Photoset.Photo {
-			photos[i] = model.PhotoSummary{
-				ID:    p.ID,
-				Title: p.Title,
-			}
-		}
-
-		if ctx.App.JSON {
-			return ctx.R.Success(ctx.Meta, map[string]any{
-				"items": photos,
-				"pagination": map[string]any{
-					"page":     result.Photoset.Page,
-					"pages":    result.Photoset.Pages,
-					"per_page": result.Photoset.PerPage,
-					"total":    result.Photoset.Total,
-				},
-			}, nil)
-		}
-
-		tw := output.NewTableWriter(ctx.R.Out)
-		tw.Header("ID", "Title")
-		for _, p := range photos {
-			tw.Row(p.ID, p.Title)
-		}
-		return tw.Flush()
+		return renderPhotoPage(ctx, result.Photoset.Photo, pageFields{
+			Page:    result.Photoset.Page,
+			Pages:   result.Photoset.Pages,
+			PerPage: result.Photoset.PerPage,
+			Total:   result.Photoset.Total,
+		}, false)
 	}),
 }
 
 func init() {
-	albumsListCmd.Flags().Int("page", 1, "page number")
-	albumsListCmd.Flags().Int("per-page", 50, "items per page")
+	addPaginationFlags(albumsListCmd)
 	albumsListCmd.Flags().String("sort", "title", "sort by: title|created|updated|count")
 
-	albumsPhotosCmd.Flags().Int("page", 1, "page number")
-	albumsPhotosCmd.Flags().Int("per-page", 50, "items per page")
+	addPaginationFlags(albumsPhotosCmd)
 	albumsPhotosCmd.Flags().String("privacy", "", "privacy level filter")
 	albumsPhotosCmd.Flags().String("extras", "", "extra fields CSV")
 

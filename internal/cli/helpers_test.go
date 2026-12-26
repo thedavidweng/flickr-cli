@@ -2,14 +2,49 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/thedavidweng/flickr-cli/internal/flickr"
 	"github.com/thedavidweng/flickr-cli/internal/model"
 	"github.com/thedavidweng/flickr-cli/internal/output"
 )
+
+func writeTestCLIConfig(tb testing.TB, serverURL string, auditLog bool) string {
+	tb.Helper()
+	cfgDir := tb.TempDir()
+	cfgPath := filepath.Join(cfgDir, "config.yaml")
+	auditLine := ""
+	if auditLog {
+		auditLine = fmt.Sprintf("    audit_log_path: %s\n", filepath.Join(cfgDir, "audit.jsonl"))
+	}
+	cfgContent := fmt.Sprintf(`schema_version: "2026-06-02"
+default_profile: default
+profiles:
+  default:
+    api_key: test-api-key
+    api_secret: test-api-secret
+    oauth_token: test-token
+    oauth_token_secret: test-secret
+%s    endpoints:
+      rest: %s/services/rest/
+`, auditLine, serverURL)
+	if err := os.WriteFile(cfgPath, []byte(cfgContent), 0o600); err != nil {
+		tb.Fatal(err)
+	}
+	return cfgPath
+}
 
 func TestGetClientNoConfig(t *testing.T) {
 	app := &AppContext{
@@ -56,5 +91,125 @@ func TestRequireAuthNotAuthenticated(t *testing.T) {
 	}
 	if env.Error.Code != model.ErrAuthRequired {
 		t.Errorf("expected AUTH_REQUIRED, got %s", env.Error.Code)
+	}
+}
+
+func TestAlbumPhotoBatchParallelPreservesOrder(t *testing.T) {
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("method") != "flickr.photosets.addPhoto" {
+			http.Error(w, "unexpected method", http.StatusInternalServerError)
+			return
+		}
+		calls.Add(1)
+		current := active.Add(1)
+		for {
+			observed := maxActive.Load()
+			if current <= observed || maxActive.CompareAndSwap(observed, current) {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+		active.Add(-1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"stat":"ok"}`)
+	}))
+	defer server.Close()
+
+	photoIDs := []string{"photo-3", "photo-1", "photo-2", "photo-5", "photo-4", "photo-6"}
+	buf := new(bytes.Buffer)
+	cmd := &cobra.Command{}
+	cmd.SetOut(buf)
+	cmd.SetErr(io.Discard)
+	cmd.Flags().StringSlice("photo-id", nil, "")
+	for _, id := range photoIDs {
+		if err := cmd.Flags().Set("photo-id", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := &AppContext{
+		ConfigFile:  writeTestCLIConfig(t, server.URL, true),
+		Profile:     "default",
+		JSON:        true,
+		Concurrency: 3,
+		RequestID:   "batch-test",
+		StartedAt:   time.Now(),
+	}
+	cmd.SetContext(WithAppContext(context.Background(), app))
+
+	if err := albumsAddPhotosCmd.RunE(cmd, []string{"album-1"}); err != nil {
+		t.Fatalf("RunE returned error: %v", err)
+	}
+	if got := calls.Load(); got != int32(len(photoIDs)) {
+		t.Errorf("expected %d API calls, got %d", len(photoIDs), got)
+	}
+	if got := maxActive.Load(); got < 2 {
+		t.Errorf("expected parallel API calls, max active was %d", got)
+	}
+	if got := maxActive.Load(); got > 3 {
+		t.Errorf("expected at most 3 active API calls, got %d", got)
+	}
+
+	env := parseEnvelope(t, buf)
+	data, ok := env.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("expected data map, got %T", env.Data)
+	}
+	added, ok := data["added"].([]any)
+	if !ok {
+		t.Fatalf("expected added array, got %T", data["added"])
+	}
+	if len(added) != len(photoIDs) {
+		t.Fatalf("expected %d added photos, got %d", len(photoIDs), len(added))
+	}
+	for i, id := range photoIDs {
+		if added[i] != id {
+			t.Errorf("added[%d] = %v, expected %s", i, added[i], id)
+		}
+	}
+}
+
+func BenchmarkPhotosShow(b *testing.B) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := r.FormValue("method")
+		if method == "" {
+			method = r.URL.Query().Get("method")
+		}
+		time.Sleep(5 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		switch method {
+		case "flickr.photos.getInfo":
+			_, _ = fmt.Fprint(w, `{"stat":"ok","photo":{"id":"photo-1","title":{"_content":"Benchmark photo"},"description":{"_content":""},"owner":{"nsid":"benchmark-user"},"tags":{"tag":[]}}}`)
+		case "flickr.photos.getSizes":
+			_, _ = fmt.Fprint(w, `{"stat":"ok","sizes":{"size":[{"label":"Large","width":1024,"height":768,"source":"https://example.com/photo.jpg","url":"https://example.com/photo.jpg"}]}}`)
+		case "flickr.photos.getAllContexts":
+			_, _ = fmt.Fprint(w, `{"stat":"ok","set":[],"pool":[]}`)
+		default:
+			_, _ = fmt.Fprint(w, `{"stat":"ok"}`)
+		}
+	}))
+	defer server.Close()
+
+	cfgPath := writeTestCLIConfig(b, server.URL, false)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		cmd := &cobra.Command{}
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		app := &AppContext{
+			ConfigFile:  cfgPath,
+			Profile:     "default",
+			Concurrency: 4,
+			RequestID:   "benchmark-request",
+			StartedAt:   time.Now(),
+		}
+		cmd.SetContext(WithAppContext(context.Background(), app))
+		if err := photosShowCmd.RunE(cmd, []string{"photo-1"}); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -170,13 +171,35 @@ func runAlbumPhotoBatch(ctx *CmdContext, albumID string, photoIDs []string, spec
 		PlanMsg:  fmt.Sprintf("Would %s %d photos %s album %s\n", spec.action, len(photoIDs), spec.preposition, albumID),
 		PlanData: map[string]any{"album_id": albumID, "photo_ids": photoIDs},
 	}, func() (any, error) {
+		type job struct {
+			index   int
+			photoID string
+		}
+		results := make([]error, len(photoIDs))
+		jobs := make(chan job)
+		var wg sync.WaitGroup
+		for range max(ctx.App.Concurrency, 1) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range jobs {
+					results[j.index] = spec.mutate(ctx, albumID, j.photoID)
+				}
+			}()
+		}
+		for i, photoID := range photoIDs {
+			jobs <- job{index: i, photoID: photoID}
+		}
+		close(jobs)
+		wg.Wait()
+
 		var changed []string
 		var errs []map[string]any
-		for _, photoID := range photoIDs {
-			if err := spec.mutate(ctx, albumID, photoID); err != nil {
-				errs = append(errs, map[string]any{"photo_id": photoID, "error": err.Error()})
+		for i, err := range results {
+			if err != nil {
+				errs = append(errs, map[string]any{"photo_id": photoIDs[i], "error": err.Error()})
 			} else {
-				changed = append(changed, photoID)
+				changed = append(changed, photoIDs[i])
 			}
 		}
 		if len(errs) > 0 {
