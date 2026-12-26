@@ -171,6 +171,51 @@ func TestAlbumPhotoBatchParallelPreservesOrder(t *testing.T) {
 	}
 }
 
+func TestGalleriesPhotosPreservesNullPhotoList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("method") != "flickr.galleries.getPhotos" {
+			http.Error(w, "unexpected method", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"stat":"ok","gallery":{"id":"gallery-1","title":"Test Gallery"},"photos":{"photo":null,"page":1,"pages":1,"perpage":100,"total":0}}`)
+	}))
+	defer server.Close()
+
+	buf := new(bytes.Buffer)
+	cmd := &cobra.Command{}
+	cmd.SetOut(buf)
+	cmd.SetErr(io.Discard)
+	app := &AppContext{
+		ConfigFile: writeTestCLIConfig(t, server.URL, false),
+		Profile:    "default",
+		JSON:       true,
+		RequestID:  "gallery-null-test",
+		StartedAt:  time.Now(),
+	}
+	cmd.SetContext(WithAppContext(context.Background(), app))
+
+	if err := galleriesPhotosCmd.RunE(cmd, []string{"gallery-1"}); err != nil {
+		t.Fatalf("RunE returned error: %v", err)
+	}
+
+	var envelope map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &envelope); err != nil {
+		t.Fatalf("failed to unmarshal envelope: %v", err)
+	}
+	data, ok := envelope["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected data map, got %T", envelope["data"])
+	}
+	photos, present := data["photos"]
+	if !present {
+		t.Fatal("expected photos key")
+	}
+	if photos != nil {
+		t.Fatalf("expected photos to be null, got %#v", photos)
+	}
+}
+
 func BenchmarkPhotosShow(b *testing.B) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method := r.FormValue("method")

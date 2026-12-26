@@ -66,7 +66,11 @@ var galleriesPhotosCmd = &cobra.Command{
 			return ctx.apiFailure(err)
 		}
 		if ctx.App.JSON {
-			data := flatPageData("photos", photoSummaries(result.Photos.Photo, false), result.Photos.pageFields)
+			photos := photoSummaries(result.Photos.Photo, false)
+			if result.Photos.Photo == nil {
+				photos = nil
+			}
+			data := flatPageData("photos", photos, result.Photos.pageFields)
 			data["gallery"] = result.Gallery
 			return ctx.success(data)
 		}
