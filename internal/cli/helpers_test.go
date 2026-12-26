@@ -216,6 +216,58 @@ func TestGalleriesPhotosPreservesNullPhotoList(t *testing.T) {
 	}
 }
 
+func TestPhotosShowThrottledMissingPhotoSkipsOptionalCalls(t *testing.T) {
+	var infoCalls, sizeCalls, contextCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.FormValue("method") {
+		case "flickr.photos.getInfo":
+			infoCalls.Add(1)
+			_, _ = fmt.Fprint(w, `{"stat":"fail","code":112,"message":"photo not found"}`)
+		case "flickr.photos.getSizes":
+			sizeCalls.Add(1)
+			_, _ = fmt.Fprint(w, `{"stat":"ok","sizes":{"size":[]}}`)
+		case "flickr.photos.getAllContexts":
+			contextCalls.Add(1)
+			_, _ = fmt.Fprint(w, `{"stat":"ok","set":[],"pool":[]}`)
+		default:
+			http.Error(w, "unexpected method", http.StatusInternalServerError)
+		}
+	}))
+	defer server.Close()
+
+	buf := new(bytes.Buffer)
+	cmd := &cobra.Command{}
+	cmd.SetOut(buf)
+	cmd.SetErr(io.Discard)
+	app := &AppContext{
+		ConfigFile:      writeTestCLIConfig(t, server.URL, false),
+		Profile:         "default",
+		JSON:            true,
+		RequestInterval: 500 * time.Millisecond,
+		RequestID:       "photos-show-missing-test",
+		StartedAt:       time.Now(),
+	}
+	cmd.SetContext(WithAppContext(context.Background(), app))
+
+	started := time.Now()
+	if err := photosShowCmd.RunE(cmd, []string{"missing-photo"}); err == nil {
+		t.Fatal("expected missing-photo error")
+	}
+	if elapsed := time.Since(started); elapsed >= 900*time.Millisecond {
+		t.Fatalf("expected lookup to return before throttled optional calls, took %s", elapsed)
+	}
+	if got := infoCalls.Load(); got != 1 {
+		t.Errorf("expected 1 getInfo call, got %d", got)
+	}
+	if got := sizeCalls.Load(); got != 0 {
+		t.Errorf("expected no getSizes calls, got %d", got)
+	}
+	if got := contextCalls.Load(); got != 0 {
+		t.Errorf("expected no getAllContexts calls, got %d", got)
+	}
+}
+
 func BenchmarkPhotosShow(b *testing.B) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method := r.FormValue("method")
