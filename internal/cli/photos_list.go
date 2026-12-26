@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -108,21 +109,52 @@ var photosShowCmd = &cobra.Command{
 		var contextsResult photoContextsResponse
 		var infoErr, sizesErr, contextsErr error
 
+		callCtx, cancelCalls := context.WithCancel(ctx.Cmd.Context())
+		defer cancelCalls()
+		callInfo := func() {
+			infoErr = ctx.Client.Call(callCtx, "flickr.photos.getInfo", params, &infoResult)
+			if infoErr != nil {
+				cancelCalls()
+			}
+		}
+		callSizes := func() {
+			sizesErr = ctx.Client.Call(callCtx, "flickr.photos.getSizes", params, &sizeResult)
+		}
+		callContexts := func() {
+			contextsErr = ctx.Client.Call(callCtx, "flickr.photos.getAllContexts", params, &contextsResult)
+		}
+
 		var wg sync.WaitGroup
-		wg.Add(3)
-		go func() {
-			defer wg.Done()
-			infoErr = ctx.Client.Call(ctx.Cmd.Context(), "flickr.photos.getInfo", params, &infoResult)
-		}()
-		go func() {
-			defer wg.Done()
-			sizesErr = ctx.Client.Call(ctx.Cmd.Context(), "flickr.photos.getSizes", params, &sizeResult)
-		}()
-		go func() {
-			defer wg.Done()
-			contextsErr = ctx.Client.Call(ctx.Cmd.Context(), "flickr.photos.getAllContexts", params, &contextsResult)
-		}()
-		wg.Wait()
+		if ctx.App.RequestInterval > 0 {
+			callInfo()
+			if infoErr == nil {
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					callSizes()
+				}()
+				go func() {
+					defer wg.Done()
+					callContexts()
+				}()
+				wg.Wait()
+			}
+		} else {
+			wg.Add(3)
+			go func() {
+				defer wg.Done()
+				callInfo()
+			}()
+			go func() {
+				defer wg.Done()
+				callSizes()
+			}()
+			go func() {
+				defer wg.Done()
+				callContexts()
+			}()
+			wg.Wait()
+		}
 
 		if infoErr != nil {
 			return ctx.failure(model.ErrFlickrAPI, "getInfo: %v", infoErr)
