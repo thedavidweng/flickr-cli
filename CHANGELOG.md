@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.9](https://github.com/thedavidweng/flickr-cli/compare/v0.3.8...v0.3.9) (2026-12-25)
+
+
+### Performance
+
+* **backup:** parallelize album planning and inline downloads ([#82](https://github.com/thedavidweng/flickr-cli/issues/82)) ([a84c4d9](https://github.com/thedavidweng/flickr-cli/commit/a84c4d908c433e7f801b147cac634932689a455b))
+* batch Piwigo dedupe and parallelize checksums ([#80](https://github.com/thedavidweng/flickr-cli/issues/80)) ([4aebc7f](https://github.com/thedavidweng/flickr-cli/commit/4aebc7fdeef8c3f22324f041828cdee91d4a170a))
+
 ## [0.3.8](https://github.com/thedavidweng/flickr-cli/compare/v0.3.7...v0.3.8) (2026-12-13)
 
 
