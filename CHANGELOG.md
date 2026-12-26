@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.10](https://github.com/thedavidweng/flickr-cli/compare/v0.3.9...v0.3.10) (2026-12-26)
+
+
+### Bug Fixes
+
+* **cli:** address parallel photo operation review findings ([#86](https://github.com/thedavidweng/flickr-cli/issues/86)) ([755106b](https://github.com/thedavidweng/flickr-cli/commit/755106b804870badadad52232ec9f758be3705a9))
+
+
+### Performance
+
+* **cli:** consolidate helpers and parallelize photo operations ([a46b6be](https://github.com/thedavidweng/flickr-cli/commit/a46b6be07552ecf872bd799c6ab5173bef4e4133))
+* streamline Flickr REST decoding and pagination ([5935cd2](https://github.com/thedavidweng/flickr-cli/commit/5935cd2a3e41a90dc56986df45bce28c44697117))
+
 ## [0.3.9](https://github.com/thedavidweng/flickr-cli/compare/v0.3.8...v0.3.9) (2026-12-25)
 
 
