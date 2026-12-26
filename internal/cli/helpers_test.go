@@ -122,6 +122,20 @@ func TestAlbumPhotoBatchParallelPreservesOrder(t *testing.T) {
 			orderMu.Unlock()
 			active.Add(-1)
 			_, _ = fmt.Fprint(w, `{"stat":"ok"}`)
+		case "flickr.photosets.getPhotos":
+			orderMu.Lock()
+			photos := append([]string(nil), albumOrder...)
+			orderMu.Unlock()
+			var b strings.Builder
+			b.WriteString("{\"stat\":\"ok\",\"photoset\":{\"id\":\"album-1\",\"photo\":[")
+			for i, id := range photos {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				fmt.Fprintf(&b, "{\"id\":%q}", id)
+			}
+			b.WriteString("],\"page\":1,\"pages\":1,\"perpage\":500}}")
+			_, _ = fmt.Fprint(w, b.String())
 		case "flickr.photosets.reorderPhotos":
 			ids := r.FormValue("photo_ids")
 			reorderedIDs.Store(ids)

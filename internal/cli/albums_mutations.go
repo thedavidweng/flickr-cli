@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/thedavidweng/flickr-cli/internal/flickr"
 	"github.com/thedavidweng/flickr-cli/internal/model"
 	"github.com/thedavidweng/flickr-cli/internal/output"
 )
@@ -207,8 +208,7 @@ func runAlbumPhotoBatch(ctx *CmdContext, albumID string, photoIDs []string, spec
 		}
 		var orderErr error
 		if spec.preserveOrder && ctx.App.Concurrency > 1 && len(changed) > 1 {
-			params := map[string]string{"photoset_id": albumID, "photo_ids": strings.Join(changed, ",")}
-			orderErr = ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.reorderPhotos", params, nil)
+			orderErr = reorderAddedAlbumPhotos(ctx, albumID, changed)
 		}
 		if len(errs) > 0 || orderErr != nil {
 			message := fmt.Sprintf("failed to %s %d photos", spec.action, len(errs))
@@ -231,6 +231,59 @@ func runAlbumPhotoBatch(ctx *CmdContext, albumID string, photoIDs []string, spec
 		ctx.R.Human("%s %d photos %s album %s\n", spec.done, len(changed), spec.preposition, albumID)
 		return map[string]any{"album_id": albumID, spec.resultKey: changed}, nil
 	})
+}
+
+// reorderAddedAlbumPhotos restores the requested order of newly added photos
+// without moving photos that were already in the album. Flickr's reorderPhotos
+// places every photo omitted from photo_ids at the end of the album.
+func reorderAddedAlbumPhotos(ctx *CmdContext, albumID string, added []string) error {
+	current, err := listAlbumPhotoIDs(ctx, albumID)
+	if err != nil {
+		return err
+	}
+	addedSet := make(map[string]struct{}, len(added))
+	for _, id := range added {
+		addedSet[id] = struct{}{}
+	}
+	ordered := make([]string, 0, len(current)+len(added))
+	seen := make(map[string]struct{}, len(current))
+	for _, id := range current {
+		if _, isAdded := addedSet[id]; isAdded {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ordered = append(ordered, id)
+	}
+	ordered = append(ordered, added...)
+	params := map[string]string{"photoset_id": albumID, "photo_ids": strings.Join(ordered, ",")}
+	return ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.reorderPhotos", params, nil)
+}
+
+func listAlbumPhotoIDs(ctx *CmdContext, albumID string) ([]string, error) {
+	var ids []string
+	page := 1
+	for {
+		params := map[string]string{
+			"photoset_id": albumID,
+			"per_page":    "500",
+			"page":        fmt.Sprintf("%d", page),
+		}
+		var result flickr.PhotosetGetPhotosResponse
+		if err := ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.getPhotos", params, &result); err != nil {
+			return nil, err
+		}
+		for i := range result.Photoset.Photo {
+			ids = append(ids, result.Photoset.Photo[i].ID)
+		}
+		if result.Photoset.Pages == 0 || page >= result.Photoset.Pages {
+			break
+		}
+		page++
+	}
+	return ids, nil
 }
 
 func init() {
