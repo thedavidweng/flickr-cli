@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/spf13/cobra"
@@ -116,12 +117,13 @@ var albumsAddPhotosCmd = &cobra.Command{
 	RunE: withAuth("albums.add-photos", func(ctx *CmdContext) error {
 		photoIDs, _ := ctx.Cmd.Flags().GetStringSlice("photo-id")
 		return runAlbumPhotoBatch(ctx, ctx.Args[0], photoIDs, &albumPhotoBatchSpec{
-			command:     "albums.add-photos",
-			method:      "flickr.photosets.addPhoto",
-			action:      "add",
-			done:        "Added",
-			preposition: "to",
-			resultKey:   "added",
+			command:       "albums.add-photos",
+			method:        "flickr.photosets.addPhoto",
+			action:        "add",
+			done:          "Added",
+			preposition:   "to",
+			resultKey:     "added",
+			preserveOrder: true,
 			mutate: func(ctx *CmdContext, albumID, photoID string) error {
 				return ctx.Client.AddToAlbum(ctx.Cmd.Context(), albumID, photoID)
 			},
@@ -151,13 +153,14 @@ var albumsRemovePhotosCmd = &cobra.Command{
 }
 
 type albumPhotoBatchSpec struct {
-	command     string
-	method      string
-	action      string
-	done        string
-	preposition string
-	resultKey   string
-	mutate      func(ctx *CmdContext, albumID, photoID string) error
+	command       string
+	method        string
+	action        string
+	done          string
+	preposition   string
+	resultKey     string
+	preserveOrder bool
+	mutate        func(ctx *CmdContext, albumID, photoID string) error
 }
 
 func runAlbumPhotoBatch(ctx *CmdContext, albumID string, photoIDs []string, spec *albumPhotoBatchSpec) error {
@@ -202,12 +205,27 @@ func runAlbumPhotoBatch(ctx *CmdContext, albumID string, photoIDs []string, spec
 				changed = append(changed, photoIDs[i])
 			}
 		}
-		if len(errs) > 0 {
+		var orderErr error
+		if spec.preserveOrder && ctx.App.Concurrency > 1 && len(changed) > 1 {
+			params := map[string]string{"photoset_id": albumID, "photo_ids": strings.Join(changed, ",")}
+			orderErr = ctx.Client.Call(ctx.Cmd.Context(), "flickr.photosets.reorderPhotos", params, nil)
+		}
+		if len(errs) > 0 || orderErr != nil {
+			message := fmt.Sprintf("failed to %s %d photos", spec.action, len(errs))
+			details := map[string]any{spec.resultKey: changed, "errors": errs}
+			if orderErr != nil {
+				details["order_error"] = orderErr.Error()
+				if len(errs) == 0 {
+					message = fmt.Sprintf("failed to preserve album photo order: %v", orderErr)
+				} else {
+					message = fmt.Sprintf("failed to %s %d photos and preserve album photo order", spec.action, len(errs))
+				}
+			}
 			ctx.R.Human("%s %d/%d photos %s album %s\n", spec.done, len(changed), len(photoIDs), spec.preposition, albumID)
 			return nil, ctx.R.Failure(ctx.Meta, output.ErrorWithDetails(
 				model.ErrFlickrAPI,
-				fmt.Sprintf("failed to %s %d photos", spec.action, len(errs)),
-				map[string]any{spec.resultKey: changed, "errors": errs},
+				message,
+				details,
 			))
 		}
 		ctx.R.Human("%s %d photos %s album %s\n", spec.done, len(changed), spec.preposition, albumID)

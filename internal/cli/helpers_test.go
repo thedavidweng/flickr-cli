@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -98,23 +99,28 @@ func TestAlbumPhotoBatchParallelPreservesOrder(t *testing.T) {
 	var active atomic.Int32
 	var maxActive atomic.Int32
 	var calls atomic.Int32
+	var reorderedIDs atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.FormValue("method") != "flickr.photosets.addPhoto" {
-			http.Error(w, "unexpected method", http.StatusInternalServerError)
-			return
-		}
-		calls.Add(1)
-		current := active.Add(1)
-		for {
-			observed := maxActive.Load()
-			if current <= observed || maxActive.CompareAndSwap(observed, current) {
-				break
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
-		active.Add(-1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"stat":"ok"}`)
+		switch r.FormValue("method") {
+		case "flickr.photosets.addPhoto":
+			calls.Add(1)
+			current := active.Add(1)
+			for {
+				observed := maxActive.Load()
+				if current <= observed || maxActive.CompareAndSwap(observed, current) {
+					break
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+			active.Add(-1)
+			_, _ = fmt.Fprint(w, `{"stat":"ok"}`)
+		case "flickr.photosets.reorderPhotos":
+			reorderedIDs.Store(r.FormValue("photo_ids"))
+			_, _ = fmt.Fprint(w, `{"stat":"ok"}`)
+		default:
+			http.Error(w, "unexpected method", http.StatusInternalServerError)
+		}
 	}))
 	defer server.Close()
 
@@ -168,6 +174,13 @@ func TestAlbumPhotoBatchParallelPreservesOrder(t *testing.T) {
 		if added[i] != id {
 			t.Errorf("added[%d] = %v, expected %s", i, added[i], id)
 		}
+	}
+	gotReorderedIDs, ok := reorderedIDs.Load().(string)
+	if !ok {
+		t.Fatal("expected album photo reorder call")
+	}
+	if want := strings.Join(photoIDs, ","); gotReorderedIDs != want {
+		t.Errorf("reordered photo IDs = %q, expected %q", gotReorderedIDs, want)
 	}
 }
 
